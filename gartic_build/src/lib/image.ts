@@ -1,4 +1,5 @@
 import type { Calibration, FitMode, Rect, Stroke, ViewMode } from "../types";
+import { contourPathsToStrokes, extractContourPaths, simplifyContourPath, type ContourClip } from "./contour";
 import { colorDistance, DEFAULT_COLORS, hexToRgb, isWhite, luminance, makeQuantizer, normalizeColors } from "./palette";
 
 export function fileToDataUrl(file: Blob): Promise<string> {
@@ -50,6 +51,18 @@ function drawFittedImage(
   const w = sourceW * scale;
   const h = sourceH * scale;
   ctx.drawImage(img, (width - w) / 2, (height - h) / 2, w, h);
+}
+
+/** Область настоящей картинки, а не белые поля contain-режима. */
+function fittedClip(sourceW: number, sourceH: number, width: number, height: number, fit: FitMode): ContourClip {
+  if (fit === "fill" || fit === "stretch") return { x: 0, y: 0, width, height };
+  const scale = Math.min(width / sourceW, height / sourceH);
+  const w = sourceW * scale;
+  const h = sourceH * scale;
+  // Canvas может смешать край drawImage с белым фоном. Не даём этой
+  // антialiased-кромке превратиться в искусственную вертикальную рамку.
+  const inset = Math.min(1, w / 4, h / 4);
+  return { x: (width - w) / 2 + inset, y: (height - h) / 2 + inset, width: Math.max(1, w - inset * 2), height: Math.max(1, h - inset * 2) };
 }
 
 /** Строит картинку для трафарета в выбранном режиме отображения. */
@@ -114,30 +127,25 @@ export function renderView(
     return c.toDataURL("image/png");
   }
 
-  // contour — оператор Собеля, линии на прозрачном фоне
+  // Контур — тёмные тонкие линии на прозрачном фоне. Не синий Sobel-
+  // preview: этот же детальный растр используется для авторисования.
   const W = c.width;
   const H = c.height;
-  const gray = new Float32Array(W * H);
-  for (let i = 0, p = 0; i < d.length; i += 4, p++) gray[p] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-  const out = ctx.createImageData(W, H);
-  const o = out.data;
-  for (let y = 1; y < H - 1; y++) {
-    for (let x = 1; x < W - 1; x++) {
-      const p = y * W + x;
-      const gx =
-        -gray[p - W - 1] - 2 * gray[p - 1] - gray[p + W - 1] + gray[p - W + 1] + 2 * gray[p + 1] + gray[p + W + 1];
-      const gy =
-        -gray[p - W - 1] - 2 * gray[p - W] - gray[p - W + 1] + gray[p + W - 1] + 2 * gray[p + W] + gray[p + W + 1];
-      const mag = Math.sqrt(gx * gx + gy * gy);
-      const a = Math.max(0, Math.min(255, (mag - 40) * 2.2));
-      const q = p * 4;
-      o[q] = 37;
-      o[q + 1] = 99;
-      o[q + 2] = 235;
-      o[q + 3] = a;
-    }
+  const clip = fittedClip(sourceW, sourceH, W, H, fit);
+  const paths = extractContourPaths(d, W, H, { clip, palette: colors, detail: 1 });
+  ctx.clearRect(0, 0, W, H);
+  ctx.strokeStyle = "#202020";
+  ctx.lineWidth = 1;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const rawPath of paths) {
+    const path = simplifyContourPath(rawPath, 0.7);
+    if (path.length < 2) continue;
+    ctx.beginPath();
+    ctx.moveTo(path[0][0] + 0.5, path[0][1] + 0.5);
+    for (let i = 1; i < path.length; i++) ctx.lineTo(path[i][0] + 0.5, path[i][1] + 0.5);
+    ctx.stroke();
   }
-  ctx.putImageData(out, 0, 0);
   return c.toDataURL("image/png");
 }
 
@@ -172,6 +180,8 @@ export interface BuildOptions {
   step: number;
   skipWhite: boolean;
   fit?: FitMode;
+  /** Рисовать только тёмный контур, без цветовой заливки. */
+  contourOnly?: boolean;
   /** Выбранная кнопка кисти для длинных участков. */
   brushIndex?: number;
 }
@@ -583,6 +593,77 @@ export function orderColorsByBackground(grid: Int16Array, layout: GridLayout, pa
   });
 }
 
+/** Чёрный предпочтительнее синего; если его нет, берём самый тёмный цвет. */
+export function contourColorIndex(palette: string[]): number {
+  const black = palette.findIndex((color) => color.toLowerCase() === "#000000");
+  if (black >= 0) return black;
+  let best = 0;
+  let bestLuminance = Infinity;
+  palette.forEach((color, i) => {
+    const value = luminance(color);
+    if (value < bestLuminance) {
+      best = i;
+      bestLuminance = value;
+    }
+  });
+  return best;
+}
+
+/**
+ * Контур строится по исходному RGB через границы цветовых областей, а не по
+ * coarse-сетке заливки. Поэтому волосы, глаза, складки и мелкие цветовые
+ * границы остаются в линии. Растр соответствует физическому холсту, а пути
+ * упрощаются только на доли пикселя, без лишнего утолщения и светотени.
+ */
+export function buildContourStrokes(img: HTMLImageElement, cal: Calibration, opt: BuildOptions): BuildResult {
+  const cw = Number.isFinite(cal.canvas.width) ? Math.max(1, cal.canvas.width) : 1;
+  const ch = Number.isFinite(cal.canvas.height) ? Math.max(1, cal.canvas.height) : 1;
+  const colorCount = Math.max(1, cal.palette.cols * cal.palette.rows);
+  const palette = normalizeColors(cal.colors, colorCount);
+  const colorIndex = contourColorIndex(palette);
+  const brushCount = cal.brush.enabled ? cal.brush.xs.length : 0;
+  const brushIndex = brushCount > 0 ? 0 : undefined;
+  const sourceW = Math.max(1, img.naturalWidth || img.width);
+  const sourceH = Math.max(1, img.naturalHeight || img.height);
+  const fit = opt.fit ?? "contain";
+
+  // Не даём большому 4K-холсту забить браузер. Для контура достаточно
+  // одного растрового пикселя холста: двойное увеличение только утолщало
+  // волосы и мелкие детали при той же кисти.
+  const maxSide = 1600;
+  const maxPixels = 2_000_000;
+  const scale = Math.max(0.2, Math.min(1, maxSide / Math.max(cw, ch), Math.sqrt(maxPixels / (cw * ch))));
+  const renderW = Math.max(3, Math.round(cw * scale));
+  const renderH = Math.max(3, Math.round(ch * scale));
+  const { ctx } = makeCanvas(renderW, renderH);
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, renderW, renderH);
+  drawFittedImage(ctx, img, sourceW, sourceH, renderW, renderH, fit);
+  const pixels = ctx.getImageData(0, 0, renderW, renderH).data;
+  const clip = fittedClip(sourceW, sourceH, renderW, renderH, fit);
+  const paths = extractContourPaths(pixels, renderW, renderH, { clip, palette, detail: 1 });
+  const converted = contourPathsToStrokes(paths, renderW, renderH, {
+    colorIndex,
+    brushIndex,
+    canvasWidth: cw,
+    canvasHeight: ch,
+    // Допуск меньше пикселя холста: углы сохраняются, ступеньки сглаживаются.
+    simplifyTolerance: Math.max(0.8, scale * 1.1),
+    maxStrokes: 20_000,
+  });
+  const perColor = new Array(colorCount).fill(0) as number[];
+  for (const stroke of converted.strokes) perColor[stroke[4]]++;
+  const selectedBrush = brushCount > 0 ? Math.max(0, Math.min(brushCount - 1, Math.round(opt.brushIndex ?? 0))) : 0;
+  return {
+    strokes: converted.strokes,
+    perColor,
+    colorSwitches: converted.strokes.length ? 1 : 0,
+    brushSwitches: brushCount > 0 && selectedBrush !== 0 ? 1 : 0,
+    totalLength: converted.totalLength,
+    grid: { cols: renderW, rows: renderH, cellW: cw / renderW, cellH: ch / renderH },
+  };
+}
+
 /**
  * Превращает картинку в штрихи по палитре.
  * Картинка размещается в холсте по выбранному fit, сетка чуть мельче кисти
@@ -592,9 +673,10 @@ export function orderColorsByBackground(grid: Int16Array, layout: GridLayout, pa
 export function buildStrokes(img: HTMLImageElement, cal: Calibration, opt: BuildOptions): BuildResult {
   const cw = Number.isFinite(cal.canvas.width) ? Math.max(1, cal.canvas.width) : 1;
   const ch = Number.isFinite(cal.canvas.height) ? Math.max(1, cal.canvas.height) : 1;
-  let layout = getGridLayout(cw, ch, opt.step);
   const colorCount = Math.max(1, cal.palette.cols * cal.palette.rows);
   const palette = normalizeColors(cal.colors, colorCount);
+  if (opt.contourOnly) return buildContourStrokes(img, cal, opt);
+  let layout = getGridLayout(cw, ch, opt.step);
   let grid = sampleGrid(img, layout, palette, opt.fit ?? "contain", false);
 
   // Большой одноцветный фон обычно означает логотип/надпись, а не фото.
@@ -712,7 +794,15 @@ export function paintPreview(
     ctx.lineWidth = Math.max(1, width * ((sx + sy) / 2));
     ctx.fillStyle = color;
     ctx.strokeStyle = color;
-    if (Math.abs(x2 - x1) < 0.01 && Math.abs(y2 - y1) < 0.01) {
+    const path = s[6];
+    if (path && path.length > 1) {
+      // Контурный путь рисуется целиком: round-cap появляется только на его
+      // концах, а не на каждом коротком отрезке и не заполняет мелкие детали.
+      ctx.beginPath();
+      ctx.moveTo(path[0][0] * w, path[0][1] * h);
+      for (let j = 1; j < path.length; j++) ctx.lineTo(path[j][0] * w, path[j][1] * h);
+      ctx.stroke();
+    } else if (Math.abs(x2 - x1) < 0.01 && Math.abs(y2 - y1) < 0.01) {
       // Для старых данных сохраняем совместимость, но новые штрихи
       // всегда имеют ненулевую длину.
       ctx.beginPath();

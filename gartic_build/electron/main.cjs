@@ -274,12 +274,19 @@ ipcMain.handle("autodraw:start", async (_event, payload) => {
   }
   const colorCount = c.paletteCols * c.paletteRows;
   const brushCount = Array.isArray(c.brushXs) ? c.brushXs.length : 0;
-  if (mode === "draw" && strokes.some((s) =>
-    !Array.isArray(s) || s.length < 5 || s.slice(0, 4).some((v) => !Number.isFinite(v)) ||
-    !Number.isInteger(s[4]) || s[4] < 0 || s[4] >= colorCount ||
-    (s.length > 5 && (!Number.isInteger(s[5]) || s[5] < 0 || (c.brushEnabled && s[5] >= brushCount)))
-  )) {
-    throw new Error("В данных есть некорректный штрих, номер цвета или кисти.");
+  if (mode === "draw" && strokes.some((s) => {
+    if (!Array.isArray(s) || s.length < 5 || s.length > 7 || s.slice(0, 4).some((v) => !Number.isFinite(v))) return true;
+    if (!Number.isInteger(s[4]) || s[4] < 0 || s[4] >= colorCount) return true;
+    if (s.length > 5 && s[5] !== undefined && (!Number.isInteger(s[5]) || s[5] < 0 || (c.brushEnabled && s[5] >= brushCount))) return true;
+    if (s.length > 6 && s[6] !== undefined) {
+      const path = s[6];
+      if (!Array.isArray(path) || path.length < 2 || path.some((point) =>
+        !Array.isArray(point) || point.length < 2 || !Number.isFinite(point[0]) || !Number.isFinite(point[1])
+      )) return true;
+    }
+    return false;
+  })) {
+    throw new Error("В данных есть некорректный штрих, номер цвета, кисти или контурный путь.");
   }
 
   // Скрипт и данные передаются файлами: у командной строки Windows лимит ~32 КБ,

@@ -125,7 +125,7 @@ export default function Panel() {
     };
   }, [current, notify]);
 
-  const colorsKey = settings.view === "palette" ? cal.colors.join() : "";
+  const colorsKey = settings.view === "palette" || settings.view === "contour" ? cal.colors.join() : "";
   useEffect(() => {
     if (!img) {
       setViewSrc(null);
@@ -168,6 +168,7 @@ export default function Panel() {
           skipWhite: settings.skipWhite,
           fit: settings.fit,
           brushIndex: settings.brushIndex,
+          contourOnly: settings.view === "contour",
         }));
       } catch {
         setBuilt(null);
@@ -175,7 +176,7 @@ export default function Panel() {
       }
     }, 200);
     return () => window.clearTimeout(t);
-  }, [img, cal, settings.step, settings.skipWhite, settings.fit, settings.brushIndex, notify]);
+  }, [img, cal, settings.step, settings.skipWhite, settings.fit, settings.brushIndex, settings.view, notify]);
 
   /* ---------- синхронизация с оверлеем ---------- */
   useEffect(() => {
@@ -314,11 +315,25 @@ export default function Panel() {
     const sp = SPEEDS[s.speed];
     let strokes: DrawPayload["strokes"] = [];
     if (mode === "draw" && img) {
-      const res = buildStrokes(img, c, { step: s.step, skipWhite: s.skipWhite, fit: s.fit, brushIndex: s.brushIndex });
+      const contourOnly = s.view === "contour";
+      const res = buildStrokes(img, c, {
+        step: s.step,
+        skipWhite: s.skipWhite,
+        fit: s.fit,
+        brushIndex: s.brushIndex,
+        contourOnly,
+      });
       strokes = res.strokes;
       if (run !== drawRun.current) return;
       if (!strokes.length) {
-        setProgress({ state: "error", done: 0, total: 0, message: "Нечего рисовать: на картинке нет цветов, кроме белого фона." });
+        setProgress({
+          state: "error",
+          done: 0,
+          total: 0,
+          message: contourOnly
+            ? "Контуры не найдены. Попробуйте другое изображение или уменьшите размер холста."
+            : "Нечего рисовать: на картинке нет цветов, кроме белого фона.",
+        });
         return;
       }
     }

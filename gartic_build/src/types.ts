@@ -52,11 +52,14 @@ export interface OverlayPayload {
 }
 
 /**
- * [x1, y1, x2, y2, colorIndex, brushIndex?].
+ * [x1, y1, x2, y2, colorIndex, brushIndex?, path?].
  * Координаты нормализованы 0..1 внутри холста. Шестой элемент — необязательный
  * номер кнопки кисти (0 — самая тонкая); он нужен для мелких деталей.
+ * Седьмой элемент — необязательный непрерывный путь для контура. Он позволяет
+ * вести мышь по всей линии одним drag, без round-cap на каждом коротком отрезке.
  */
-export type Stroke = [number, number, number, number, number, number?];
+export type StrokePath = [number, number][];
+export type Stroke = [number, number, number, number, number, number?, StrokePath?];
 
 export interface DrawPayload {
   mode: "draw" | "tour";

@@ -120,10 +120,15 @@ export default function StencilTab(p: Props) {
             onChange={(v) => update({ view: v })}
             options={[
               { value: "original", label: "Оригинал" },
-              { value: "contour", label: "Контуры" },
+              { value: "contour", label: "Контуры для раскраски" },
               { value: "palette", label: "По палитре" },
             ]}
           />
+          {s.view === "contour" && (
+            <p className="mt-2 rounded-lg bg-black/20 p-2 text-[11px] leading-snug text-slate-400">
+              При запуске будет нарисован только тёмный контур со всеми деталями. Заливку можно добавить вручную.
+            </p>
+          )}
           <div className="mt-3">
             <div className="mb-1 text-xs text-slate-400">Размещение на холсте</div>
             <Seg<FitMode>

@@ -139,39 +139,63 @@ try {
       ClickAt ($c.paletteLeft + $col * $c.paletteDx) ($c.paletteTop + $row * $c.paletteDy)
       $last = $color
     }
-    $x1 = $c.left + [double]$s[0] * $c.width
-    $y1 = $c.top + [double]$s[1] * $c.height
-    $x2 = $c.left + [double]$s[2] * $c.width
-    $y2 = $c.top + [double]$s[3] * $c.height
-    $x1 = Clamp $x1 ($c.left + 1) ($c.left + $c.width - 1)
-    $x2 = Clamp $x2 ($c.left + 1) ($c.left + $c.width - 1)
-    $y1 = Clamp $y1 ($c.top + 1) ($c.top + $c.height - 1)
-    $y2 = Clamp $y2 ($c.top + 1) ($c.top + $c.height - 1)
-    $dist = [Math]::Sqrt(($x2 - $x1) * ($x2 - $x1) + ($y2 - $y1) * ($y2 - $y1))
-    if ($dist -lt 0.5) {
+    # Обычный штрих имеет два точки. Контурный путь — все его точки:
+    # одна непрерывная линия вместо многих коротких кликов и round-cap.
+    $normalizedPoints = @()
+    if ($s.Count -ge 7 -and $null -ne $s[6]) {
+      foreach ($point in $s[6]) { $normalizedPoints += ,@([double]($point[0]), [double]($point[1])) }
+    } else {
+      $normalizedPoints += ,@([double]$s[0], [double]$s[1])
+      $normalizedPoints += ,@([double]$s[2], [double]$s[3])
+    }
+    $physicalPoints = @()
+    foreach ($point in $normalizedPoints) {
+      $px = Clamp ($c.left + [double]($point[0]) * $c.width) ($c.left + 1) ($c.left + $c.width - 1)
+      $py = Clamp ($c.top + [double]($point[1]) * $c.height) ($c.top + 1) ($c.top + $c.height - 1)
+      $physicalPoints += ,@($px, $py)
+    }
+    $dist = 0.0
+    for ($j = 1; $j -lt $physicalPoints.Count; $j++) {
+      $a = $physicalPoints[$j - 1]
+      $b = $physicalPoints[$j]
+      $dist += [Math]::Sqrt(($b[0] - $a[0]) * ($b[0] - $a[0]) + ($b[1] - $a[1]) * ($b[1] - $a[1]))
+    }
+    if ($dist -lt 0.5 -and $physicalPoints.Count -ge 2) {
       # Совместимость со старыми данными: даже нулевая точка превращается
       # в короткий drag внутри холста, а не в ClickAt на canvas.
+      $firstPoint = $physicalPoints[0]
+      $lastIndex = $physicalPoints.Count - 1
+      $lastPoint = $physicalPoints[$lastIndex]
       $direction = 1
-      if ($x1 -gt ($c.left + $c.width / 2)) { $direction = -1 }
-      $x2 = Clamp ($x1 + $direction * [Math]::Max(2, $stepPx)) ($c.left + 1) ($c.left + $c.width - 1)
-      $dist = [Math]::Sqrt(($x2 - $x1) * ($x2 - $x1) + ($y2 - $y1) * ($y2 - $y1))
+      if ($firstPoint[0] -gt ($c.left + $c.width / 2)) { $direction = -1 }
+      $lastPoint[0] = Clamp ($firstPoint[0] + $direction * [Math]::Max(2, $stepPx)) ($c.left + 1) ($c.left + $c.width - 1)
+      $physicalPoints[$lastIndex] = $lastPoint
+      $dist = [Math]::Sqrt(($lastPoint[0] - $firstPoint[0]) * ($lastPoint[0] - $firstPoint[0]) + ($lastPoint[1] - $firstPoint[1]) * ($lastPoint[1] - $firstPoint[1]))
     }
     $shortStroke = $dist -lt ($stepPx * 2)
-    MoveTo $x1 $y1
+    $firstPoint = $physicalPoints[0]
+    MoveTo ($firstPoint[0]) ($firstPoint[1])
     # Даём браузеру обработать перемещение до нажатия кнопки.
     Start-Sleep -Milliseconds 12
     MouseDown
     if ($shortStroke) { Start-Sleep -Milliseconds 12 }
-    # Минимум два движения: один move после MouseDown часто читается игрой
-    # как клик, особенно для коротких штрихов.
-    $steps = [Math]::Max(2, [Math]::Ceiling($dist / $stepPx))
     $completed = $true
-    for ($i = 1; $i -le $steps; $i++) {
-      WaitIfPaused
-      if (Stopped) { $completed = $false; break }
-      $t = $i / $steps
-      MoveTo ($x1 + ($x2 - $x1) * $t) ($y1 + ($y2 - $y1) * $t)
-      [Threading.Thread]::Sleep($stepSleep)
+    for ($j = 1; $j -lt $physicalPoints.Count; $j++) {
+      $from = $physicalPoints[$j - 1]
+      $to = $physicalPoints[$j]
+      $segmentDist = [Math]::Sqrt(($to[0] - $from[0]) * ($to[0] - $from[0]) + ($to[1] - $from[1]) * ($to[1] - $from[1]))
+      if ($segmentDist -lt 0.01) { continue }
+      # Минимум два движения: один move после MouseDown часто читается игрой
+      # как клик, особенно для коротких штрихов.
+      $steps = [Math]::Max(2, [Math]::Ceiling($segmentDist / $stepPx))
+      for ($i = 1; $i -le $steps; $i++) {
+        WaitIfPaused
+        if (Stopped) { $completed = $false; break }
+        $t = $i / $steps
+        MoveTo ($from[0] + ($to[0] - $from[0]) * $t) ($from[1] + ($to[1] - $from[1]) * $t)
+        [Threading.Thread]::Sleep($stepSleep)
+      }
+      if (-not $completed) { break }
     }
     if ($shortStroke) {
       # Даем браузеру успеть обработать последний move до отпускания.

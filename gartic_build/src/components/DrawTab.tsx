@@ -50,7 +50,7 @@ export default function DrawTab(p: Props) {
     countdown: "Обратный отсчёт… переключитесь на Chrome",
     running: "Рисую…",
     paused: "Пауза",
-    done: "Готово! Проверьте рисунок и нажмите «Готово» в игре",
+    done: s.view === "contour" ? "Контур готов — теперь закрасьте его сами" : "Готово! Проверьте рисунок и нажмите «Готово» в игре",
     stopped: "Остановлено",
     error: "Ошибка",
   };
@@ -87,26 +87,48 @@ export default function DrawTab(p: Props) {
 
       <Card title="Настройки рисования">
         <div className="space-y-3">
-          <Slider
-            label="Размер сетки (≈ толщина кисти, px экрана)"
-            value={s.step}
-            min={3}
-            max={24}
-            onChange={(v) => update({ step: v })}
-            format={(v) => `${v} px`}
+          <Toggle
+            checked={s.view === "contour"}
+            onChange={(v) => update({ view: v ? "contour" : "original" })}
+            label="Только контур — для раскраски"
+            hint="Тёмные линии без заливки, с мелкими деталями исходника. Цвета добавите сами после рисования."
           />
-          <p className="-mt-1 text-[11px] text-slate-500">Сетка автоматически чуть мельче кисти, чтобы ряды перекрывались. Для логотипов с большим фоном режим деталей включается сам; меньше — детальнее, но дольше.</p>
-          <div>
-            <div className="mb-1 text-xs text-slate-400">Кисть для длинных штрихов</div>
-            <Seg
-              value={String(s.brushIndex)}
-              onChange={(v) => update({ brushIndex: parseInt(v) })}
-              options={[0, 1, 2, 3, 4].map((i) => ({ value: String(i), label: String(i + 1) }))}
-            />
-            {cal.brush.enabled && cal.brush.xs.length > 1
-              ? <p className="mt-1 text-[11px] text-slate-500">Мелкие детали автоматически рисуются самой тонкой доступной кистью, без «тычков» толстой кистью.</p>
-              : <p className="mt-1 text-[11px] text-amber-400">Для тонких деталей включите «переключать» и укажите кнопки кистей во вкладке «Кнопки».</p>}
-          </div>
+          {s.view === "contour" ? (
+            <p className="rounded-lg bg-black/20 p-2 text-[11px] leading-snug text-slate-400">
+              Контур строится по исходному изображению, а не по крупной сетке заливки. Белый фон и заливка не рисуются; используется самая тонкая кисть.
+            </p>
+          ) : (
+            <>
+              <Slider
+                label="Размер сетки (≈ толщина кисти, px экрана)"
+                value={s.step}
+                min={3}
+                max={24}
+                onChange={(v) => update({ step: v })}
+                format={(v) => `${v} px`}
+              />
+              <p className="-mt-1 text-[11px] text-slate-500">Сетка автоматически чуть мельче кисти, чтобы ряды перекрывались. Для логотипов с большим фоном режим деталей включается сам; меньше — детальнее, но дольше.</p>
+            </>
+          )}
+          {s.view === "contour" ? (
+            <div className="rounded-lg bg-black/20 p-2">
+              <div className="mb-1 text-xs text-slate-400">Кисть для контура</div>
+              <p className="text-[11px] leading-snug text-slate-400">Автоматически используется самая тонкая доступная кисть (первая кнопка).</p>
+              {!cal.brush.enabled && <p className="mt-1 text-[11px] text-amber-400">Включите «переключать» и укажите кнопки кистей во вкладке «Кнопки», иначе толщина зависит от текущей кисти в игре.</p>}
+            </div>
+          ) : (
+            <div>
+              <div className="mb-1 text-xs text-slate-400">Кисть для длинных штрихов</div>
+              <Seg
+                value={String(s.brushIndex)}
+                onChange={(v) => update({ brushIndex: parseInt(v) })}
+                options={[0, 1, 2, 3, 4].map((i) => ({ value: String(i), label: String(i + 1) }))}
+              />
+              {cal.brush.enabled && cal.brush.xs.length > 1
+                ? <p className="mt-1 text-[11px] text-slate-500">Мелкие детали автоматически рисуются самой тонкой доступной кистью, без «тычков» толстой кистью.</p>
+                : <p className="mt-1 text-[11px] text-amber-400">Для тонких деталей включите «переключать» и укажите кнопки кистей во вкладке «Кнопки».</p>}
+            </div>
+          )}
           <div>
             <div className="mb-1 text-xs text-slate-400">Скорость</div>
             <Seg<Speed>
@@ -116,7 +138,7 @@ export default function DrawTab(p: Props) {
             />
           </div>
           <Slider label="Задержка перед стартом" value={s.countdown} min={1} max={10} onChange={(v) => update({ countdown: v })} format={(v) => `${v} с`} />
-          <Toggle checked={s.skipWhite} onChange={(v) => update({ skipWhite: v })} label="Не рисовать белый фон" hint="Белые детали внутри рисунка сохраняются" />
+          {s.view !== "contour" && <Toggle checked={s.skipWhite} onChange={(v) => update({ skipWhite: v })} label="Не рисовать белый фон" hint="Белые детали внутри рисунка сохраняются" />}
         </div>
       </Card>
 
@@ -133,7 +155,7 @@ export default function DrawTab(p: Props) {
         {progress.message && <p className="mb-2 rounded-lg bg-rose-500/10 p-2 text-xs text-rose-300">{progress.message}</p>}
         <div className="grid grid-cols-3 gap-2">
           <Btn variant="success" disabled={!p.hasImage || active} onClick={p.onStart} className="col-span-3 py-2.5 text-base">
-            🖌️ Начать рисование
+            {s.view === "contour" ? "🖌️ Нарисовать только контур" : "🖌️ Начать рисование"}
           </Btn>
           <Btn variant="warn" disabled={!active} onClick={p.onPause} className="col-span-2">
             {progress.state === "paused" ? "▶ Продолжить" : "⏸ Пауза"} <Kbd>Alt+P</Kbd>
