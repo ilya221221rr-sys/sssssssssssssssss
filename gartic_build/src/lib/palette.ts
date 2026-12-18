@@ -1,6 +1,20 @@
 import type { Calibration } from "../types";
 
+// Стандартная палитра Gartic Phone в порядке обхода кнопок слева направо,
+// сверху вниз (3 колонки × 6 рядов). Не заменяйте ее «похожими» цветами:
+// индекс используется для клика по реальной кнопке игры.
 export const DEFAULT_COLORS = [
+  "#000000", "#666666", "#0050cd",
+  "#ffffff", "#aaaaaa", "#26c9ff",
+  "#017420", "#990000", "#964112",
+  "#11b03c", "#ff0013", "#ff7829",
+  "#b0701c", "#99004e", "#cb5a57",
+  "#ffc126", "#ff008f", "#feafa8",
+];
+
+// Версия 1.0.0 содержала другую палитру. Сохраняем ее только для
+// миграции старых настроек, чтобы не перезаписывать пользовательские цвета.
+export const LEGACY_DEFAULT_COLORS = [
   "#000000", "#7f7f7f", "#ffffff",
   "#ff0000", "#ff7f27", "#ffff00",
   "#22b14c", "#00a2e8", "#3f48cc",
@@ -40,45 +54,55 @@ export function luminance(hex: string): number {
 /** Приводит список цветов к нужной длине, недостающие берёт из стандартной палитры. */
 export function normalizeColors(colors: string[], count: number): string[] {
   const size = Number.isFinite(count) ? Math.max(1, Math.floor(count)) : DEFAULT_COLORS.length;
+  const source = Array.isArray(colors) ? colors : [];
   const out: string[] = [];
   for (let i = 0; i < size; i++) {
-    const c = colors[i];
+    const c = source[i];
     out.push(c && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : DEFAULT_COLORS[i % DEFAULT_COLORS.length]);
   }
   return out;
 }
 
-/** Быстрый подбор ближайшего цвета палитры (redmean-метрика + кэш по 5 бит на канал). */
+/** Расстояние redmean без потери точности исходного цвета. */
+export function colorDistance(r: number, g: number, b: number, pr: number, pg: number, pb: number): number {
+  const rm = (r + pr) / 2;
+  const dr = r - pr;
+  const dg = g - pg;
+  const db = b - pb;
+  return (2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db;
+}
+
+/**
+ * Ближайший цвет палитры. Кэшируется точный RGB (с округлением до целого),
+ * а не 5-битный ключ: прежнее квантование могло отправлять соседний оттенок
+ * в другой цвет еще до сравнения с палитрой.
+ */
 export function makeQuantizer(colors: string[]) {
   // Пустая палитра не должна приводить к undefined при preview/render.
-  const palette = normalizeColors(colors, colors.length || DEFAULT_COLORS.length);
+  const source = Array.isArray(colors) ? colors : [];
+  const palette = normalizeColors(source, source.length || DEFAULT_COLORS.length);
   const rgbs = palette.map(hexToRgb);
-  const cache = new Int16Array(32768).fill(-1);
+  const cache = new Map<number, number>();
   return (r: number, g: number, b: number): number => {
-    // Кэшируем именно те значения, которые участвуют в расчёте. Раньше ключ
-    // строился по исходному цвету, а расчёт — по округлённому, из-за чего
-    // соседние оттенки могли получать ошибочный результат.
-    const rr = (r & 248) | 4;
-    const gg = (g & 248) | 4;
-    const bb = (b & 248) | 4;
-    const key = ((rr >> 3) << 10) | ((gg >> 3) << 5) | (bb >> 3);
-    const cached = cache[key];
-    if (cached >= 0) return cached;
+    const rr = Math.max(0, Math.min(255, Math.round(Number.isFinite(r) ? r : 0)));
+    const gg = Math.max(0, Math.min(255, Math.round(Number.isFinite(g) ? g : 0)));
+    const bb = Math.max(0, Math.min(255, Math.round(Number.isFinite(b) ? b : 0)));
+    const key = ((rr << 16) | (gg << 8) | bb) >>> 0;
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached;
     let best = 0;
     let bestD = Infinity;
     for (let i = 0; i < rgbs.length; i++) {
       const [pr, pg, pb] = rgbs[i];
-      const rm = (rr + pr) / 2;
-      const dr = rr - pr;
-      const dg = gg - pg;
-      const db = bb - pb;
-      const d = (2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db;
+      const d = colorDistance(rr, gg, bb, pr, pg, pb);
       if (d < bestD) {
         bestD = d;
         best = i;
       }
     }
-    cache[key] = best;
+    // Не даем кэшу бесконечно расти на изображениях с миллионами оттенков.
+    if (cache.size >= 65_536) cache.clear();
+    cache.set(key, best);
     return best;
   };
 }

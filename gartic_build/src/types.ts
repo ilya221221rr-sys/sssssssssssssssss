@@ -1,6 +1,7 @@
 export type Rect = { x: number; y: number; w: number; h: number };
 
 export type ViewMode = "original" | "contour" | "palette";
+export type FitMode = "contain" | "fill" | "stretch";
 export type Speed = "safe" | "normal" | "fast";
 
 /** Все координаты калибровки — в ФИЗИЧЕСКИХ пикселях экрана Windows. */
@@ -18,6 +19,7 @@ export interface Settings {
   calibration: Calibration;
   opacity: number;
   view: ViewMode;
+  fit: FitMode;
   visible: boolean;
   alwaysOnTop: boolean;
   showMarkers: boolean;

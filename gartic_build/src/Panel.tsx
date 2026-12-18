@@ -132,18 +132,25 @@ export default function Panel() {
       return;
     }
     try {
-      setViewSrc(renderView(img, settings.view, ref.current.calibration.colors));
+      setViewSrc(renderView(
+        img,
+        settings.view,
+        ref.current.calibration.colors,
+        900,
+        settings.fit,
+        cal.canvas.width / Math.max(1, cal.canvas.height),
+      ));
     } catch {
       setViewSrc(null);
       notify("Не удалось подготовить трафарет");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [img, settings.view, colorsKey, notify]);
+  }, [img, settings.view, settings.fit, cal.canvas.width, cal.canvas.height, colorsKey, notify]);
 
   /* ---------- положение трафарета ---------- */
   const aligned = useMemo(
-    () => (img ? alignRect(cal.canvas, info.scale, img.naturalWidth / img.naturalHeight) : null),
-    [img, cal.canvas, info.scale],
+    () => (img ? alignRect(cal.canvas, info.scale, img.naturalWidth / img.naturalHeight, settings.fit) : null),
+    [img, cal.canvas, info.scale, settings.fit],
   );
   const rect = manualRect ?? aligned;
 
@@ -156,14 +163,14 @@ export default function Panel() {
     setBuilt(null);
     const t = window.setTimeout(() => {
       try {
-        setBuilt(buildStrokes(img, cal, { step: settings.step, skipWhite: settings.skipWhite }));
+        setBuilt(buildStrokes(img, cal, { step: settings.step, skipWhite: settings.skipWhite, fit: settings.fit }));
       } catch {
         setBuilt(null);
         notify("Не удалось построить штрихи для этой картинки");
       }
     }, 200);
     return () => window.clearTimeout(t);
-  }, [img, cal, settings.step, settings.skipWhite, notify]);
+  }, [img, cal, settings.step, settings.skipWhite, settings.fit, notify]);
 
   /* ---------- синхронизация с оверлеем ---------- */
   useEffect(() => {
@@ -302,7 +309,7 @@ export default function Panel() {
     const sp = SPEEDS[s.speed];
     let strokes: DrawPayload["strokes"] = [];
     if (mode === "draw" && img) {
-      const res = buildStrokes(img, c, { step: s.step, skipWhite: s.skipWhite });
+      const res = buildStrokes(img, c, { step: s.step, skipWhite: s.skipWhite, fit: s.fit });
       strokes = res.strokes;
       if (run !== drawRun.current) return;
       if (!strokes.length) {

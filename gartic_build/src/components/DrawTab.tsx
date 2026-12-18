@@ -95,7 +95,7 @@ export default function DrawTab(p: Props) {
             onChange={(v) => update({ step: v })}
             format={(v) => `${v} px`}
           />
-          <p className="-mt-1 text-[11px] text-slate-500">Меньше — детальнее, но дольше. Выберите кисть примерно такой же толщины.</p>
+          <p className="-mt-1 text-[11px] text-slate-500">Сетка автоматически чуть мельче кисти, чтобы ряды перекрывались. Меньше — детальнее, но дольше.</p>
           <div>
             <div className="mb-1 text-xs text-slate-400">Кисть (номер кнопки)</div>
             <Seg

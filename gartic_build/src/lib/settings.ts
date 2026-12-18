@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Calibration, Settings } from "../types";
-import { DEFAULT_CAL, DEFAULT_COLORS, normalizeColors } from "./palette";
+import type { Calibration, FitMode, Settings } from "../types";
+import { DEFAULT_CAL, DEFAULT_COLORS, LEGACY_DEFAULT_COLORS, normalizeColors } from "./palette";
 
 const KEY = "gartic-assistant.v2";
 
@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS: Settings = {
   calibration: DEFAULT_CAL,
   opacity: 0.6,
   view: "original",
+  fit: "contain",
   visible: true,
   alwaysOnTop: true,
   showMarkers: false,
@@ -35,6 +36,11 @@ export function freshCalibration(saved?: Partial<Calibration>): Calibration {
   const rows = Math.round(clamp(palette.rows, 6, 1, 14));
   const colorCount = Math.max(1, cols * rows);
   const savedColors = Array.isArray(saved?.colors) ? saved.colors : DEFAULT_COLORS;
+  // Первая версия сохраняла неверную стандартную палитру. Мигрируем только
+  // точное ее совпадение: ручные цвета и уже откалиброванная палитра не трогаем.
+  const hasLegacyColors = savedColors.length === LEGACY_DEFAULT_COLORS.length &&
+    savedColors.every((c, i) => typeof c === "string" && c.toLowerCase() === LEGACY_DEFAULT_COLORS[i]);
+  const colors = hasLegacyColors ? DEFAULT_COLORS : savedColors;
   return {
     canvas: {
       left: Number.isFinite(canvas.left) ? canvas.left : DEFAULT_CAL.canvas.left,
@@ -51,7 +57,7 @@ export function freshCalibration(saved?: Partial<Calibration>): Calibration {
       rows,
     },
     brush: { enabled: !!brush.enabled, y: Number.isFinite(brush.y) ? brush.y : DEFAULT_CAL.brush.y, xs },
-    colors: normalizeColors(savedColors, colorCount),
+    colors: normalizeColors(colors, colorCount),
     locked: { canvas: !!saved?.locked?.canvas, palette: !!saved?.locked?.palette },
     source: saved?.source === "screen" ? "screen" : saved?.source === "manual" ? "manual" : "default",
     syncedAt: Number.isFinite(saved?.syncedAt) ? Number(saved?.syncedAt) : 0,
@@ -76,6 +82,7 @@ function load(): Settings {
     if (!parsed || typeof parsed !== "object") return freshSettings();
     const calibration = freshCalibration(parsed.calibration);
     const views = ["original", "contour", "palette"];
+    const fits = ["contain", "fill", "stretch"];
     const speeds = ["safe", "normal", "fast"];
     return {
       ...freshSettings(),
@@ -83,6 +90,7 @@ function load(): Settings {
       calibration,
       opacity: clamp(parsed.opacity, DEFAULT_SETTINGS.opacity, 0.05, 1),
       view: views.includes(parsed.view ?? "") ? (parsed.view as Settings["view"]) : DEFAULT_SETTINGS.view,
+      fit: fits.includes(parsed.fit ?? "") ? (parsed.fit as FitMode) : DEFAULT_SETTINGS.fit,
       visible: typeof parsed.visible === "boolean" ? parsed.visible : DEFAULT_SETTINGS.visible,
       alwaysOnTop: typeof parsed.alwaysOnTop === "boolean" ? parsed.alwaysOnTop : DEFAULT_SETTINGS.alwaysOnTop,
       showMarkers: typeof parsed.showMarkers === "boolean" ? parsed.showMarkers : DEFAULT_SETTINGS.showMarkers,

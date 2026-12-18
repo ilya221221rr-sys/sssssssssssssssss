@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { findCanvas, findPalette } from "../src/lib/detect";
+import { applyDetection, findCanvas, findPalette } from "../src/lib/detect";
+import { DEFAULT_CAL, DEFAULT_COLORS } from "../src/lib/palette";
 
 function rgba(width: number, height: number, color = [0, 0, 0, 255]): Uint8ClampedArray {
   const data = new Uint8ClampedArray(width * height * 4);
@@ -21,6 +22,15 @@ describe("screen detection", () => {
     }
     const box = findCanvas(data, width, height);
     expect(box).toMatchObject({ x: 30, y: 20, w: 140, h: 80 });
+  });
+
+  it("refreshes colors even when palette coordinates are locked", () => {
+    const colors = [...DEFAULT_COLORS];
+    colors[0] = "#123456";
+    const cal = { ...DEFAULT_CAL, locked: { ...DEFAULT_CAL.locked, palette: true } };
+    const result = applyDetection(cal, { palette: { ...DEFAULT_CAL.palette }, colors, notes: [] });
+    expect(result.cal.colors[0]).toBe("#123456");
+    expect(result.changed).toContain("цвета палитры");
   });
 
   it("reads a regular palette and samples a missing white swatch", () => {

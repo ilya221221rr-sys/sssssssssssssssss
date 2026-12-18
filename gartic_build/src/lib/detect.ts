@@ -274,15 +274,28 @@ export function applyDetection(cal: Calibration, det: Detection): { cal: Calibra
     next.canvas = det.canvas;
     changed.push("холст");
   }
-  if (det.palette && !cal.locked.palette) {
-    next.palette = det.palette;
-    const count = det.palette.cols * det.palette.rows;
-    const fromScreen = det.colors ?? [];
-    next.colors = normalizeColors(
-      Array.from({ length: count }, (_, i) => fromScreen[i] || cal.colors[i] || DEFAULT_COLORS[i % 18]),
-      count,
-    );
-    changed.push("палитра");
+  if (det.palette) {
+    const geometryMayChange = !cal.locked.palette;
+    if (geometryMayChange) {
+      next.palette = det.palette;
+      changed.push("палитра");
+    }
+    // Закреплённые координаты не должны закреплять и старый список HEX:
+    // иначе программа продолжает выбирать индексы по неправильной палитре.
+    // Цвета обновляем только при совпадении раскладки, чтобы не перепутать кнопки.
+    const sameLayout = det.palette.cols === cal.palette.cols && det.palette.rows === cal.palette.rows;
+    if (geometryMayChange || sameLayout) {
+      const count = next.palette.cols * next.palette.rows;
+      const fromScreen = det.colors ?? [];
+      const colors = normalizeColors(
+        Array.from({ length: count }, (_, i) => fromScreen[i] || cal.colors[i] || DEFAULT_COLORS[i % DEFAULT_COLORS.length]),
+        count,
+      );
+      if (colors.some((color, i) => color !== next.colors[i])) {
+        next.colors = colors;
+        if (!geometryMayChange) changed.push("цвета палитры");
+      }
+    }
   }
   if (changed.length) {
     next.source = "screen";

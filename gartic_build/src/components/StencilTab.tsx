@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { Rect, Settings, ViewMode } from "../types";
+import type { FitMode, Rect, Settings, ViewMode } from "../types";
 import { cn } from "../utils/cn";
 import { Btn, Card, Kbd, NumField, Seg, Slider, Toggle } from "./ui";
 
@@ -124,6 +124,21 @@ export default function StencilTab(p: Props) {
               { value: "palette", label: "По палитре" },
             ]}
           />
+          <div className="mt-3">
+            <div className="mb-1 text-xs text-slate-400">Размещение на холсте</div>
+            <Seg<FitMode>
+              value={s.fit}
+              onChange={(v) => update({ fit: v })}
+              options={[
+                { value: "contain", label: "Вписать" },
+                { value: "fill", label: "Заполнить" },
+                { value: "stretch", label: "Растянуть" },
+              ]}
+            />
+            <p className="mt-1 text-[11px] leading-snug text-slate-500">
+              «Вписать» сохраняет пропорции, «Заполнить» обрезает по центру, «Растянуть» заполняет весь холст.
+            </p>
+          </div>
           <div
             className="mt-2 flex h-40 items-center justify-center rounded-lg border border-white/10"
             style={{ background: "repeating-conic-gradient(#fff 0% 25%, #e5e7eb 0% 50%) 50% / 16px 16px" }}

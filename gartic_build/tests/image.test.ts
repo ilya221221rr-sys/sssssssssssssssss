@@ -8,6 +8,9 @@ describe("stroke geometry", () => {
     expect(layout.rows).toBeGreaterThan(0);
     expect(layout.cellW * layout.cols).toBeCloseTo(770);
     expect(layout.cellH * layout.rows).toBeCloseTo(578);
+    // Небольшое перекрытие кисти исключает белые просветы между рядами.
+    expect(layout.cellW).toBeLessThanOrEqual(6);
+    expect(layout.cellH).toBeLessThanOrEqual(6);
     expect((layout.cols - 0.5) / layout.cols).toBeLessThan(1);
     expect((layout.rows - 0.5) / layout.rows).toBeLessThan(1);
   });
@@ -44,6 +47,20 @@ describe("stroke geometry", () => {
     expect(result.strokes).toEqual([[2.5 / 3, 0.5, 2.5 / 3, 0.5, 0]]);
   });
 
+  it("chooses vertical runs for a tall region in adaptive mode", () => {
+    const grid = new Int16Array(12).fill(1);
+    for (let row = 0; row < 4; row++) grid[row * 3] = 0;
+    const result = gridToStrokes(
+      grid,
+      { cols: 3, rows: 4, cellW: 6, cellH: 6 },
+      2,
+      [0],
+      undefined,
+      "adaptive",
+    );
+    expect(result.strokes).toEqual([[1 / 6, 0.125, 1 / 6, 0.875, 0]]);
+  });
+
   it("skips only white background connected to the canvas edge", () => {
     expect(findSkippableWhite(new Int16Array(12), 3, 4, new Set([0])).every((v) => v === 1)).toBe(true);
     // Use a 5×5 grid so the centre white detail is fully enclosed.
@@ -64,6 +81,12 @@ describe("canvas alignment", () => {
   it("contains the image and centres it", () => {
     const rect = alignRect({ left: 100, top: 50, width: 400, height: 200 }, 2, 2);
     expect(rect).toEqual({ x: 50, y: 25, w: 200, h: 100 });
+  });
+
+  it("uses the full canvas for fill and stretch modes", () => {
+    const canvas = { left: 100, top: 50, width: 400, height: 200 };
+    expect(alignRect(canvas, 2, 1, "fill")).toEqual({ x: 50, y: 25, w: 200, h: 100 });
+    expect(alignRect(canvas, 2, 1, "stretch")).toEqual({ x: 50, y: 25, w: 200, h: 100 });
   });
 
   it("handles invalid scale and aspect without producing NaN", () => {

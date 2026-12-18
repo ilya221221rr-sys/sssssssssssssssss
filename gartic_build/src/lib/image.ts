@@ -1,4 +1,4 @@
-import type { Calibration, Rect, Stroke, ViewMode } from "../types";
+import type { Calibration, FitMode, Rect, Stroke, ViewMode } from "../types";
 import { DEFAULT_COLORS, hexToRgb, isWhite, luminance, makeQuantizer, normalizeColors } from "./palette";
 
 export function fileToDataUrl(file: Blob): Promise<string> {
@@ -30,20 +30,67 @@ function makeCanvas(w: number, h: number) {
   return { c, ctx };
 }
 
+/** Рисует исходник с одинаковой геометрией в трафарете и в штрихах. */
+function drawFittedImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  sourceW: number,
+  sourceH: number,
+  width: number,
+  height: number,
+  fit: FitMode,
+) {
+  if (fit === "stretch") {
+    ctx.drawImage(img, 0, 0, width, height);
+    return;
+  }
+  const scale = fit === "fill"
+    ? Math.max(width / sourceW, height / sourceH)
+    : Math.min(width / sourceW, height / sourceH);
+  const w = sourceW * scale;
+  const h = sourceH * scale;
+  ctx.drawImage(img, (width - w) / 2, (height - h) / 2, w, h);
+}
+
 /** Строит картинку для трафарета в выбранном режиме отображения. */
-export function renderView(img: HTMLImageElement, mode: ViewMode, colors: string[], maxSide = 900): string {
+export function renderView(
+  img: HTMLImageElement,
+  mode: ViewMode,
+  colors: string[],
+  maxSide = 900,
+  fit: FitMode = "contain",
+  targetAspect?: number,
+): string {
   const sourceW = Math.max(1, img.naturalWidth || img.width);
   const sourceH = Math.max(1, img.naturalHeight || img.height);
-  const k = Math.min(1, maxSide / Math.max(sourceW, sourceH));
-  const w = Math.max(1, Math.round(sourceW * k));
-  const h = Math.max(1, Math.round(sourceH * k));
+  const sourceAspect = sourceW / sourceH;
+  const aspect = typeof targetAspect === "number" && Number.isFinite(targetAspect) && targetAspect > 0
+    ? targetAspect
+    : sourceAspect;
+  const safeMaxSide = Number.isFinite(maxSide) && maxSide > 0 ? maxSide : 900;
+  let w: number;
+  let h: number;
+  if (fit === "contain") {
+    const k = Math.min(1, safeMaxSide / Math.max(sourceW, sourceH));
+    w = Math.max(1, Math.round(sourceW * k));
+    h = Math.max(1, Math.round(sourceH * k));
+  } else {
+    const maxDimension = Math.min(safeMaxSide, Math.max(sourceW, sourceH));
+    if (aspect >= 1) {
+      w = Math.max(1, Math.round(maxDimension));
+      h = Math.max(1, Math.round(w / aspect));
+    } else {
+      h = Math.max(1, Math.round(maxDimension));
+      w = Math.max(1, Math.round(h * aspect));
+    }
+  }
   const { c, ctx } = makeCanvas(w, h);
 
   // Всегда компонуем изображение на белом фоне. Иначе прозрачные PNG
   // превращаются в чёрные пиксели при чтении ImageData.
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, c.width, c.height);
-  ctx.drawImage(img, 0, 0, c.width, c.height);
+  drawFittedImage(ctx, img, sourceW, sourceH, c.width, c.height, fit);
 
   // JPEG здесь был плохим выбором: он добавлял артефакты вокруг линий и
   // цветовых границ. PNG не меняет цвета и хорошо работает в оверлее.
@@ -94,14 +141,24 @@ export function renderView(img: HTMLImageElement, mode: ViewMode, colors: string
   return c.toDataURL("image/png");
 }
 
-/** Прямоугольник (в DIP) для трафарета: вписывается в холст по центру. */
-export function alignRect(canvas: Calibration["canvas"], scale: number, aspect: number): Rect {
+/**
+ * Прямоугольник трафарета в DIP. contain сохраняет пропорции исходника;
+ * fill и stretch используют уже обрезанный/растянутый renderView и занимают
+ * весь откалиброванный холст, поэтому preview и рисование не расходятся.
+ */
+export function alignRect(
+  canvas: Calibration["canvas"],
+  scale: number,
+  aspect: number,
+  fit: FitMode = "contain",
+): Rect {
   const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
   const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
   const cx = canvas.left / safeScale;
   const cy = canvas.top / safeScale;
   const cw = Math.max(1, canvas.width / safeScale);
   const ch = Math.max(1, canvas.height / safeScale);
+  if (fit === "fill" || fit === "stretch") return { x: cx, y: cy, w: cw, h: ch };
   let w = cw;
   let h = cw / safeAspect;
   if (h > ch) {
@@ -114,6 +171,7 @@ export function alignRect(canvas: Calibration["canvas"], scale: number, aspect: 
 export interface BuildOptions {
   step: number;
   skipWhite: boolean;
+  fit?: FitMode;
 }
 
 export interface GridLayout {
@@ -133,26 +191,120 @@ export interface BuildResult {
 
 /**
  * Сетка холста. round(), а не ceil(): последняя ячейка не выходит за холст,
- * а её размер остаётся примерно равным выбранной толщине кисти.
+ * а её размер составляет примерно 0.8 выбранной толщины кисти для перекрытия.
  * Ограничение защищает от зависания при очень маленьком step на 4K-экране.
  */
 export function getGridLayout(canvasWidth: number, canvasHeight: number, step: number): GridLayout {
   const cw = Number.isFinite(canvasWidth) ? Math.max(1, canvasWidth) : 1;
   const ch = Number.isFinite(canvasHeight) ? Math.max(1, canvasHeight) : 1;
-  const requested = Number.isFinite(step) ? Math.max(2, step) : 6;
+  // Ячейка немного меньше диаметра кисти. Если сделать их ровно step,
+  // round-cap линии соседних рядов могут оставлять белые просветы.
+  const brush = Number.isFinite(step) ? Math.max(2, step) : 6;
+  const requested = Math.max(2, brush * 0.8);
   const maxSide = 1200;
   const cols = Math.max(1, Math.min(maxSide, Math.round(cw / requested)));
   const rows = Math.max(1, Math.min(maxSide, Math.round(ch / requested)));
   return { cols, rows, cellW: cw / cols, cellH: ch / rows };
 }
 
+type RunOrientation = "horizontal" | "vertical";
+type RunMode = RunOrientation | "adaptive";
+interface GridRun { start: number; end: number }
+interface RunLine { index: number; runs: GridRun[] }
+
+function cellPosition(orientation: RunOrientation, outer: number, inner: number, cols: number) {
+  return orientation === "horizontal"
+    ? { p: outer * cols + inner, row: outer, col: inner }
+    : { p: inner * cols + outer, row: inner, col: outer };
+}
+
+/** Собирает непрерывные runs вдоль строк или столбцов без изменения сетки. */
+function collectRuns(
+  grid: ArrayLike<number>,
+  layout: GridLayout,
+  color: number,
+  shouldSkip: (color: number, row: number, col: number) => boolean,
+  orientation: RunOrientation,
+): RunLine[] {
+  const { cols, rows } = layout;
+  const outerCount = orientation === "horizontal" ? rows : cols;
+  const innerCount = orientation === "horizontal" ? cols : rows;
+  const lines: RunLine[] = [];
+  for (let outer = 0; outer < outerCount; outer++) {
+    const runs: GridRun[] = [];
+    let inner = 0;
+    while (inner < innerCount) {
+      const at = cellPosition(orientation, outer, inner, cols);
+      if (grid[at.p] !== color || shouldSkip(color, at.row, at.col)) {
+        inner++;
+        continue;
+      }
+      const start = inner;
+      inner++;
+      while (inner < innerCount) {
+        const next = cellPosition(orientation, outer, inner, cols);
+        if (grid[next.p] !== color || shouldSkip(color, next.row, next.col)) break;
+        inner++;
+      }
+      runs.push({ start, end: inner - 1 });
+    }
+    lines.push({ index: outer, runs });
+  }
+  return lines;
+}
+
+function runsLength(lines: RunLine[], orientation: RunOrientation, layout: GridLayout): number {
+  const { cellW, cellH } = layout;
+  let length = 0;
+  for (const line of lines) {
+    for (const run of line.runs) {
+      const cells = run.end - run.start;
+      length += orientation === "horizontal"
+        ? Math.max(cellW, cells * cellW)
+        : Math.max(cellH, cells * cellH);
+    }
+  }
+  return length;
+}
+
+function appendRuns(
+  lines: RunLine[],
+  orientation: RunOrientation,
+  layout: GridLayout,
+  color: number,
+  strokes: Stroke[],
+): number {
+  const { cols, rows, cellW, cellH } = layout;
+  let length = 0;
+  for (const line of lines) {
+    const reverse = line.index % 2 === 1;
+    const runs = reverse ? [...line.runs].reverse() : line.runs;
+    for (const run of runs) {
+      const first = reverse ? run.end : run.start;
+      const last = reverse ? run.start : run.end;
+      if (orientation === "horizontal") {
+        const x1 = (first + 0.5) / cols;
+        const x2 = (last + 0.5) / cols;
+        const y = (line.index + 0.5) / rows;
+        strokes.push([x1, y, x2, y, color]);
+        length += Math.max(cellW, Math.abs(last - first) * cellW);
+      } else {
+        const x = (line.index + 0.5) / cols;
+        const y1 = (first + 0.5) / rows;
+        const y2 = (last + 0.5) / rows;
+        strokes.push([x, y1, x, y2, color]);
+        length += Math.max(cellH, Math.abs(last - first) * cellH);
+      }
+    }
+  }
+  return length;
+}
+
 /**
- * Преобразует уже quantized-сетку в штрихи. Эта функция не зависит от DOM,
- * поэтому геометрию можно проверять отдельными тестами.
- *
- * Координаты — центры ячеек в нормализованном холсте. Для круглой кисти
- * линия от центра до центра как раз заканчивается на границе крайних ячеек.
- * Одна ячейка должна быть точкой, а не коротким штрихом в полторы кисти.
+ * Преобразует quantized-сетку в штрихи. Координаты — центры ячеек в
+ * нормализованном холсте. По умолчанию используется привычный горизонтальный
+ * режим; adaptive выбирает для каждого цвета менее раздробленную ориентацию.
+ * Одна ячейка всегда остается точкой, а не растянутой линией.
  */
 export function gridToStrokes(
   grid: ArrayLike<number>,
@@ -160,52 +312,41 @@ export function gridToStrokes(
   colorCount: number,
   order: number[],
   shouldSkip: (color: number, row: number, col: number) => boolean = () => false,
+  mode: RunMode = "horizontal",
 ): BuildResult {
-  const { cols, rows, cellW } = layout;
   const strokes: Stroke[] = [];
   const perColor = new Array(Math.max(1, colorCount)).fill(0) as number[];
   let colorSwitches = 0;
   let totalLength = 0;
+  const present = new Uint8Array(Math.max(1, colorCount));
+  for (let i = 0; i < grid.length; i++) {
+    const color = grid[i];
+    if (color >= 0 && color < colorCount) present[color] = 1;
+  }
 
   for (const ci of order) {
-    if (ci < 0 || ci >= colorCount) continue;
-    let used = false;
-    for (let r = 0; r < rows; r++) {
-      const runs: { start: number; end: number }[] = [];
-      let c = 0;
-      while (c < cols) {
-        if (grid[r * cols + c] !== ci || shouldSkip(ci, r, c)) {
-          c++;
-          continue;
-        }
-        const start = c;
-        while (
-          c + 1 < cols &&
-          grid[r * cols + c + 1] === ci &&
-          !shouldSkip(ci, r, c + 1)
-        ) {
-          c++;
-        }
-        runs.push({ start, end: c });
-        c++;
-      }
-
-      // Змейка уменьшает холостые перемещения мыши между строками.
-      if (r % 2 === 1) runs.reverse();
-      const rightToLeft = r % 2 === 1;
-      for (const run of runs) {
-        const first = rightToLeft ? run.end : run.start;
-        const last = rightToLeft ? run.start : run.end;
-        const x1 = (first + 0.5) / cols;
-        const x2 = (last + 0.5) / cols;
-        const y = (r + 0.5) / rows;
-        strokes.push([x1, y, x2, y, ci]);
-        perColor[ci]++;
-        totalLength += Math.max(cellW, Math.abs(last - first) * cellW);
-        used = true;
-      }
+    if (ci < 0 || ci >= colorCount || !present[ci]) continue;
+    let orientation: RunOrientation = mode === "vertical" ? "vertical" : "horizontal";
+    let lines: RunLine[];
+    if (mode === "adaptive") {
+      const horizontal = collectRuns(grid, layout, ci, shouldSkip, "horizontal");
+      const vertical = collectRuns(grid, layout, ci, shouldSkip, "vertical");
+      const horizontalCount = horizontal.reduce((n, line) => n + line.runs.length, 0);
+      const verticalCount = vertical.reduce((n, line) => n + line.runs.length, 0);
+      const horizontalLength = runsLength(horizontal, "horizontal", layout);
+      const verticalLength = runsLength(vertical, "vertical", layout);
+      orientation = verticalCount < horizontalCount ||
+        (verticalCount === horizontalCount && verticalLength < horizontalLength)
+        ? "vertical"
+        : "horizontal";
+      lines = orientation === "vertical" ? vertical : horizontal;
+    } else {
+      lines = collectRuns(grid, layout, ci, shouldSkip, orientation);
     }
-    if (used) colorSwitches++;
+    const before = strokes.length;
+    totalLength += appendRuns(lines, orientation, layout, ci, strokes);
+    perColor[ci] += strokes.length - before;
+    if (strokes.length > before) colorSwitches++;
   }
   return { strokes, perColor, colorSwitches, totalLength, grid: layout };
 }
@@ -243,10 +384,10 @@ export function findSkippableWhite(grid: Int16Array, cols: number, rows: number,
 }
 
 /**
- * Превращает картинку в горизонтальные штрихи по палитре.
- * Картинка вписывается в холст (contain), сетка = размер кисти в пикселях экрана.
- * Для каждой ячейки усредняются несколько samples вместо одного пикселя —
- * это заметно уменьшает артефакты на маленьких деталях и диагоналях.
+ * Превращает картинку в штрихи по палитре.
+ * Картинка размещается в холсте по выбранному fit, сетка чуть мельче кисти
+ * для перекрытия рядов. Для каждой ячейки усредняются несколько samples
+ * вместо одного пикселя — это уменьшает артефакты на деталях и диагоналях.
  */
 export function buildStrokes(img: HTMLImageElement, cal: Calibration, opt: BuildOptions): BuildResult {
   const cw = Number.isFinite(cal.canvas.width) ? Math.max(1, cal.canvas.width) : 1;
@@ -256,9 +397,11 @@ export function buildStrokes(img: HTMLImageElement, cal: Calibration, opt: Build
   const colorCount = Math.max(1, cal.palette.cols * cal.palette.rows);
   const palette = normalizeColors(cal.colors, colorCount);
 
-  // Два samples на ось дают area averaging 2×2. На очень большой сетке
-  // оставляем один, чтобы не расходовать память на 4K-изображениях.
-  const sampleScale = cols * rows > 400_000 ? 1 : 2;
+  // Area averaging выполняется на подвыборке: 4×4 sample на ячейку для
+  // обычного холста и 2×2/1×1 для очень большой сетки. Это сохраняет глаза,
+  // тонкие волосы и диагонали, которые терялись при прежних 2×2 samples.
+  const cellCount = cols * rows;
+  const sampleScale = cellCount > 1_000_000 ? 1 : cellCount > 250_000 ? 2 : 4;
   const sampleW = cols * sampleScale;
   const sampleH = rows * sampleScale;
   const { ctx } = makeCanvas(sampleW, sampleH);
@@ -267,16 +410,7 @@ export function buildStrokes(img: HTMLImageElement, cal: Calibration, opt: Build
 
   const sourceW = Math.max(1, img.naturalWidth || img.width);
   const sourceH = Math.max(1, img.naturalHeight || img.height);
-  const aspect = sourceW / sourceH;
-  let fw = sampleW;
-  let fh = fw / aspect;
-  if (fh > sampleH) {
-    fh = sampleH;
-    fw = fh * aspect;
-  }
-  const fx = (sampleW - fw) / 2;
-  const fy = (sampleH - fh) / 2;
-  ctx.drawImage(img, fx, fy, fw, fh);
+  drawFittedImage(ctx, img, sourceW, sourceH, sampleW, sampleH, opt.fit ?? "contain");
   const d = ctx.getImageData(0, 0, sampleW, sampleH).data;
 
   const q = makeQuantizer(palette);
@@ -311,7 +445,14 @@ export function buildStrokes(img: HTMLImageElement, cal: Calibration, opt: Build
     .sort((a, b) => b.l - a.l || a.i - b.i)
     .map((v) => v.i);
 
-  return gridToStrokes(grid, layout, palette.length, order, (ci, r, c) => whiteIdx.has(ci) && skippable[r * cols + c] === 1);
+  return gridToStrokes(
+    grid,
+    layout,
+    palette.length,
+    order,
+    (ci, r, c) => whiteIdx.has(ci) && skippable[r * cols + c] === 1,
+    "adaptive",
+  );
 }
 
 export function estimateSeconds(
