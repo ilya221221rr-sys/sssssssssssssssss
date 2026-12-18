@@ -4,9 +4,9 @@ import { estimateSeconds, formatDuration, paintPreview, type BuildResult } from 
 import { Btn, Card, Kbd, Seg, Slider, Toggle } from "./ui";
 
 export const SPEEDS: Record<Speed, { stepPx: number; stepSleep: number; delay: number; label: string }> = {
-  safe: { stepPx: 5, stepSleep: 2, delay: 30, label: "Надёжно" },
-  normal: { stepPx: 8, stepSleep: 1, delay: 14, label: "Обычно" },
-  fast: { stepPx: 14, stepSleep: 0, delay: 6, label: "Быстро" },
+  safe: { stepPx: 4, stepSleep: 3, delay: 35, label: "Надёжно" },
+  normal: { stepPx: 7, stepSleep: 2, delay: 18, label: "Обычно" },
+  fast: { stepPx: 12, stepSleep: 1, delay: 8, label: "Быстро" },
 };
 
 interface Props {
@@ -33,8 +33,14 @@ export default function DrawTab(p: Props) {
 
   useEffect(() => {
     const c = canvasRef.current;
-    if (!c || !built) return;
-    const showAll = !active && progress.state !== "done" && progress.state !== "stopped";
+    if (!c) return;
+    if (!built) {
+      const ctx = c.getContext("2d");
+      ctx?.clearRect(0, 0, c.width, c.height);
+      return;
+    }
+    // Во время отсчёта показываем полный результат, а не пустой холст.
+    const showAll = !active || progress.state === "countdown" || progress.state === "error";
     paintPreview(c, built.strokes, cal.colors, cal, s.step, showAll ? built.strokes.length : progress.done);
   }, [built, cal, s.step, progress.done, progress.state, active]);
 
@@ -108,7 +114,7 @@ export default function DrawTab(p: Props) {
             />
           </div>
           <Slider label="Задержка перед стартом" value={s.countdown} min={1} max={10} onChange={(v) => update({ countdown: v })} format={(v) => `${v} с`} />
-          <Toggle checked={s.skipWhite} onChange={(v) => update({ skipWhite: v })} label="Не рисовать белый" hint="Холст уже белый — так быстрее" />
+          <Toggle checked={s.skipWhite} onChange={(v) => update({ skipWhite: v })} label="Не рисовать белый фон" hint="Белые детали внутри рисунка сохраняются" />
         </div>
       </Card>
 

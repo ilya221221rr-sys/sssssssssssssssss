@@ -1,6 +1,5 @@
 // PowerShell-скрипт управления мышью Windows.
-// Важно: функции НЕ называются Move/Click — `move` это встроенный алиас Move-Item,
-// он перекрывает пользовательскую функцию и скрипт падал с ошибкой.
+// Функции не называются Move/Click: move — встроенный алиас Move-Item.
 module.exports = String.raw`
 param([string]$PayloadFile, [string]$PauseFile, [string]$StopFile)
 $ErrorActionPreference = 'Stop'
@@ -21,37 +20,57 @@ $c = $payload.coords
 $script:isDown = $false
 
 function MoveTo([double]$x, [double]$y) {
-  [GarticMouse]::SetCursorPos([int][Math]::Round($x), [int][Math]::Round($y)) | Out-Null
-  [GarticMouse]::mouse_event(0x0001, 0, 0, 0, [UIntPtr]::Zero)
+  $ok = [GarticMouse]::SetCursorPos([int][Math]::Round($x), [int][Math]::Round($y))
+  if (-not $ok) { throw 'Windows не смог переместить курсор' }
+  # SetCursorPos уже отправляет WM_MOUSEMOVE. Дополнительный mouse_event
+  # с нулевым смещением только добавлял лишние и иногда потерянные события.
 }
-function MouseDown { [GarticMouse]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); $script:isDown = $true }
-function MouseUp { [GarticMouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero); $script:isDown = $false }
+function MouseDown {
+  if (-not $script:isDown) {
+    [GarticMouse]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    $script:isDown = $true
+  }
+}
+function MouseUp {
+  if ($script:isDown) {
+    [GarticMouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    $script:isDown = $false
+  }
+}
 function ClickAt([double]$x, [double]$y) {
   MoveTo $x $y
-  Start-Sleep -Milliseconds 60
+  Start-Sleep -Milliseconds 35
   MouseDown
-  Start-Sleep -Milliseconds 50
+  Start-Sleep -Milliseconds 45
   MouseUp
-  Start-Sleep -Milliseconds 90
+  Start-Sleep -Milliseconds 70
 }
 function Stopped { return (Test-Path -LiteralPath $StopFile) }
 function WaitIfPaused {
+  $wasPaused = $false
   while (Test-Path -LiteralPath $PauseFile) {
     if (Stopped) { return }
+    if (-not $wasPaused) {
+      [Console]::WriteLine('PAUSED')
+      $wasPaused = $true
+    }
     Start-Sleep -Milliseconds 100
   }
+  if ($wasPaused) { [Console]::WriteLine('RESUMED') }
 }
 function Clamp([double]$v, [double]$lo, [double]$hi) { return [Math]::Max($lo, [Math]::Min($hi, $v)) }
 
-# Обратный отсчёт: время переключиться на окно Chrome
-$cd = [int]$payload.countdown
+# Обратный отсчёт: время переключиться на окно Gartic Phone в Chrome.
+$cd = [int][Math]::Max(0, [double]$payload.countdown)
 for ($i = 0; $i -lt $cd * 10; $i++) {
+  if (Stopped) { [Console]::WriteLine('STOPPED'); exit 0 }
+  WaitIfPaused
   if (Stopped) { [Console]::WriteLine('STOPPED'); exit 0 }
   Start-Sleep -Milliseconds 100
 }
 
 if ($payload.mode -eq 'tour') {
-  # Тест: курсор обходит все найденные элементы, ничего не нажимая
+  # Тест: курсор обходит все найденные элементы, ничего не нажимая.
   $pts = @()
   $pts += ,@($c.left, $c.top)
   $pts += ,@(($c.left + $c.width), $c.top)
@@ -62,31 +81,39 @@ if ($payload.mode -eq 'tour') {
       $pts += ,@(($c.paletteLeft + $k * $c.paletteDx), ($c.paletteTop + $r * $c.paletteDy))
     }
   }
-  if ($c.brushEnabled) { foreach ($bx in $c.brushXs) { $pts += ,@($bx, $c.brushY) } }
+  if ($c.brushEnabled) { foreach ($bx in @($c.brushXs)) { $pts += ,@($bx, $c.brushY) } }
   foreach ($p in $pts) {
+    WaitIfPaused
     if (Stopped) { break }
     MoveTo $p[0] $p[1]
     Start-Sleep -Milliseconds 350
   }
-  [Console]::WriteLine('DONE')
+  if (Stopped) { [Console]::WriteLine('STOPPED') } else { [Console]::WriteLine('DONE') }
   exit 0
 }
 
-$total = $payload.strokes.Count
+$strokeArray = @($payload.strokes)
+$total = $strokeArray.Count
 [Console]::WriteLine("S $total")
 try {
   if ($c.brushEnabled) { ClickAt $c.brushX $c.brushY }
   $last = -1
   $n = 0
   $cols = [Math]::Max(1, [int]$c.paletteCols)
-  $stepPx = [Math]::Max(2, [double]$payload.stepPx)
-  $stepSleep = [int]$payload.stepSleep
-  $delay = [int]$payload.delay
-  foreach ($s in $payload.strokes) {
+  $rows = [Math]::Max(1, [int]$c.paletteRows)
+  $colorCount = $cols * $rows
+  $stepPx = [Math]::Max(1, [double]$payload.stepPx)
+  # Даже fast-режим оставляет 1 мс между events: 0 мс в Chrome часто
+  # приводило к пропущенным moves и «рваным» линиям.
+  $stepSleep = [Math]::Max(1, [int]$payload.stepSleep)
+  $delay = [Math]::Max(0, [int]$payload.delay)
+  foreach ($s in $strokeArray) {
     WaitIfPaused
     if (Stopped) { break }
     $color = [int]$s[4]
+    if ($color -lt 0 -or $color -ge $colorCount) { throw "Недопустимый номер цвета: $color" }
     if ($color -ne $last) {
+      if ($script:isDown) { MouseUp }
       $col = $color % $cols
       $row = [Math]::Floor($color / $cols)
       ClickAt ($c.paletteLeft + $col * $c.paletteDx) ($c.paletteTop + $row * $c.paletteDy)
@@ -101,23 +128,42 @@ try {
     $y1 = Clamp $y1 ($c.top + 1) ($c.top + $c.height - 1)
     $y2 = Clamp $y2 ($c.top + 1) ($c.top + $c.height - 1)
     MoveTo $x1 $y1
+    # Даём браузеру обработать перемещение до нажатия кнопки.
+    Start-Sleep -Milliseconds 12
     MouseDown
     $dist = [Math]::Sqrt(($x2 - $x1) * ($x2 - $x1) + ($y2 - $y1) * ($y2 - $y1))
-    $steps = [Math]::Max(2, [Math]::Ceiling($dist / $stepPx))
+    $steps = [Math]::Max(1, [Math]::Ceiling($dist / $stepPx))
+    $completed = $true
     for ($i = 1; $i -le $steps; $i++) {
+      WaitIfPaused
+      if (Stopped) { $completed = $false; break }
       $t = $i / $steps
       MoveTo ($x1 + ($x2 - $x1) * $t) ($y1 + ($y2 - $y1) * $t)
-      if ($stepSleep -gt 0) { [Threading.Thread]::Sleep($stepSleep) }
-      if (($i % 25) -eq 0 -and (Stopped)) { break }
+      [Threading.Thread]::Sleep($stepSleep)
+    }
+    if ($dist -lt 0.5) {
+      # Нулевая линия без паузы может не оставить следа в браузере.
+      Start-Sleep -Milliseconds 35
     }
     MouseUp
+    if (-not $completed) { break }
     $n++
     [Console]::WriteLine("P $n")
-    if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
+    if ($delay -gt 0) {
+      $remaining = $delay
+      while ($remaining -gt 0) {
+        WaitIfPaused
+        if (Stopped) { break }
+        $slice = [Math]::Min(25, $remaining)
+        Start-Sleep -Milliseconds $slice
+        $remaining -= $slice
+      }
+    }
+    if (Stopped) { break }
   }
 }
 finally {
-  # Никогда не оставляем кнопку мыши зажатой
+  # Никогда не оставляем кнопку мыши зажатой при ошибке или остановке.
   if ($script:isDown) { MouseUp }
 }
 if (Stopped) { [Console]::WriteLine('STOPPED') } else { [Console]::WriteLine('DONE') }

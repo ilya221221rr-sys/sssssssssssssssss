@@ -38,7 +38,9 @@ export default function Panel() {
   imagesRef.current = images;
   const progressRef = useRef(progress);
   progressRef.current = progress;
-  const sim = useRef<{ t?: number; paused: boolean }>({ paused: false });
+  const sim = useRef<{ t?: number; timeout?: number; paused: boolean; run: number }>({ paused: false, run: 0 });
+  const drawRun = useRef(0);
+  const pauseCountdown = useRef(false);
   const toastTimer = useRef<number>(0);
 
   const notify = useCallback((msg: string) => {
@@ -52,6 +54,15 @@ export default function Panel() {
     setManualRect(null);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      drawRun.current++;
+      window.clearInterval(sim.current.t);
+      window.clearTimeout(sim.current.timeout);
+      window.clearTimeout(toastTimer.current);
+    };
+  }, []);
+
   /* ---------- информация об экране ---------- */
   useEffect(() => {
     api?.getInfo().then(setInfo).catch(() => undefined);
@@ -62,19 +73,32 @@ export default function Panel() {
     async (files: FileList | File[]) => {
       const list = Array.from(files).filter((f) => f.type.startsWith("image/"));
       if (!list.length) return;
-      const items: ImageItem[] = await Promise.all(
-        list.map(async (f) => ({ id: ++idc.current, name: f.name || "вставлено", src: await fileToDataUrl(f) })),
-      );
-      const start = imagesRef.current.length;
-      setImages((prev) => [...prev, ...items]);
-      setIdx(start);
+      try {
+        const items: ImageItem[] = await Promise.all(
+          list.map(async (f) => ({ id: ++idc.current, name: f.name || "вставлено", src: await fileToDataUrl(f) })),
+        );
+        const start = imagesRef.current.length;
+        const next = [...imagesRef.current, ...items];
+        imagesRef.current = next;
+        setImages(next);
+        setIdx(start);
+      } catch {
+        notify("Не удалось прочитать одно из изображений");
+      }
     },
-    [setIdx],
+    [notify, setIdx],
   );
 
   const removeImage = (i: number) => {
-    setImages((prev) => prev.filter((_, k) => k !== i));
-    setIdx(Math.max(0, Math.min(idx, images.length - 2)));
+    const next = imagesRef.current.filter((_, k) => k !== i);
+    imagesRef.current = next;
+    setImages(next);
+    setIdxRaw((old) => {
+      if (!next.length) return 0;
+      if (i < old) return old - 1;
+      return Math.min(old, next.length - 1);
+    });
+    setManualRect(null);
   };
 
   useEffect(() => {
@@ -107,9 +131,14 @@ export default function Panel() {
       setViewSrc(null);
       return;
     }
-    setViewSrc(renderView(img, settings.view, ref.current.calibration.colors));
+    try {
+      setViewSrc(renderView(img, settings.view, ref.current.calibration.colors));
+    } catch {
+      setViewSrc(null);
+      notify("Не удалось подготовить трафарет");
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [img, settings.view, colorsKey]);
+  }, [img, settings.view, colorsKey, notify]);
 
   /* ---------- положение трафарета ---------- */
   const aligned = useMemo(
@@ -124,11 +153,17 @@ export default function Panel() {
       setBuilt(null);
       return;
     }
+    setBuilt(null);
     const t = window.setTimeout(() => {
-      setBuilt(buildStrokes(img, cal, { step: settings.step, skipWhite: settings.skipWhite }));
+      try {
+        setBuilt(buildStrokes(img, cal, { step: settings.step, skipWhite: settings.skipWhite }));
+      } catch {
+        setBuilt(null);
+        notify("Не удалось построить штрихи для этой картинки");
+      }
     }, 200);
     return () => window.clearTimeout(t);
-  }, [img, cal, settings.step, settings.skipWhite]);
+  }, [img, cal, settings.step, settings.skipWhite, notify]);
 
   /* ---------- синхронизация с оверлеем ---------- */
   useEffect(() => {
@@ -168,7 +203,14 @@ export default function Panel() {
         api.setEdit(false);
       }),
       api.onAutoProgress((p) => {
-        setProgress((prev) => (prev.state === "paused" && p.state === "running" ? { ...p, state: "paused" } : p));
+        if (p.state === "paused" && progressRef.current.state === "countdown") pauseCountdown.current = true;
+        if (p.state === "running") pauseCountdown.current = false;
+        setProgress((prev) => {
+          // Игнорируем запоздавшие события «running» после паузы, стопa
+          // или завершения. Иначе они могли отменять пользовательское действие.
+          if (p.state === "running" && (prev.state === "paused" || prev.state === "stopped" || prev.state === "done")) return prev;
+          return p;
+        });
       }),
     ];
     return () => offs.forEach((o) => o());
@@ -185,11 +227,36 @@ export default function Panel() {
       try {
         const shot = await api.screenshot();
         const det = await detectLayout(shot);
-        const res = applyDetection(ref.current.calibration, det);
-        setNotes([...det.notes, res.changed.length ? `Обновлено: ${res.changed.join(", ")}` : "Ничего не обновлено (проверьте закрепление точек)"]);
-        if (res.changed.length) update({ calibration: res.cal });
-        if (!silent) notify(res.changed.length ? "Раскладка синхронизирована с экраном ✓" : "Элементы не найдены");
-        return res.changed.length ? res.cal : null;
+        const before = ref.current.calibration;
+        const res = applyDetection(before, det);
+        const canvasReady = !!det.canvas || before.locked.canvas;
+        const paletteReady = !!det.palette || before.locked.palette;
+        const complete = canvasReady && paletteReady;
+        const applyChanges = complete || !silent;
+        setNotes([
+          ...det.notes,
+          res.changed.length && applyChanges
+            ? `Обновлено: ${res.changed.join(", ")}`
+            : complete
+              ? "Калибровка уже актуальна"
+              : "Не хватает данных для безопасного запуска — проверьте холст и палитру",
+        ]);
+        if (res.changed.length && applyChanges) update({ calibration: res.cal });
+        if (!silent) {
+          notify(
+            res.changed.length && applyChanges
+              ? complete
+                ? "Раскладка синхронизирована с экраном ✓"
+                : "Частично обновлено — проверьте оставшиеся элементы"
+              : complete
+                ? "Калибровка уже актуальна"
+                : "Элементы не найдены",
+          );
+        }
+        // При автоподготовке нельзя рисовать на старой палитре, если окно
+        // переехало и canvas уже изменился. Возвращаем калибровку только
+        // когда оба нужных блока известны или закреплены вручную.
+        return complete ? res.cal : null;
       } catch (e) {
         setNotes([`Ошибка: ${e instanceof Error ? e.message : String(e)}`]);
         return null;
@@ -203,17 +270,33 @@ export default function Panel() {
   /* ---------- рисование ---------- */
   const stopSim = () => {
     window.clearInterval(sim.current.t);
+    window.clearTimeout(sim.current.timeout);
     sim.current.t = undefined;
+    sim.current.timeout = undefined;
+    sim.current.run++;
   };
 
   const startDraw = async (mode: "draw" | "tour") => {
     if (mode === "tour" && !api) return notify("Обход мышью работает только в приложении");
     if (mode === "draw" && !img) return;
+    const run = ++drawRun.current;
+    stopSim();
+    pauseCountdown.current = false;
     setProgress({ state: "countdown", done: 0, total: 0 });
     let c = ref.current.calibration;
     if (api && mode === "draw" && ref.current.autoSync) {
       const synced = await syncLayout(true);
-      if (synced) c = synced;
+      if (run !== drawRun.current) return;
+      if (!synced) {
+        setProgress({
+          state: "error",
+          done: 0,
+          total: 0,
+          message: "Автоопределение не нашло холст и палитру. Настройте их во вкладке «Кнопки» или отключите автопроверку.",
+        });
+        return;
+      }
+      c = synced;
     }
     const s = ref.current;
     const sp = SPEEDS[s.speed];
@@ -221,7 +304,16 @@ export default function Panel() {
     if (mode === "draw" && img) {
       const res = buildStrokes(img, c, { step: s.step, skipWhite: s.skipWhite });
       strokes = res.strokes;
-      if (!strokes.length) return setProgress({ state: "error", done: 0, total: 0, message: "Нечего рисовать: на картинке нет цветов, кроме белого." });
+      if (run !== drawRun.current) return;
+      if (!strokes.length) {
+        setProgress({ state: "error", done: 0, total: 0, message: "Нечего рисовать: на картинке нет цветов, кроме белого фона." });
+        return;
+      }
+    }
+    const brushX = c.brush.xs[s.brushIndex] ?? c.brush.xs[0];
+    if (c.brush.enabled && !Number.isFinite(brushX)) {
+      setProgress({ state: "error", done: 0, total: 0, message: "Настройте положение кнопок кистей во вкладке «Кнопки»." });
+      return;
     }
     const payload: DrawPayload = {
       mode,
@@ -238,7 +330,7 @@ export default function Panel() {
         paletteCols: c.palette.cols,
         paletteRows: c.palette.rows,
         brushEnabled: c.brush.enabled,
-        brushX: c.brush.xs[s.brushIndex] ?? c.brush.xs[0],
+        brushX: brushX ?? c.palette.left,
         brushY: c.brush.y,
         brushXs: c.brush.xs,
       },
@@ -250,27 +342,35 @@ export default function Panel() {
     setProgress({ state: "countdown", done: 0, total: strokes.length });
 
     if (!api) {
-      // Симуляция в браузере
+      // Симуляция в браузере. Timeout и interval отменяются и во время
+      // обратного отсчёта, иначе «Стоп» не останавливал запущенную симуляцию.
       const total = strokes.length;
+      const simRun = sim.current.run;
       let done = 0;
       sim.current.paused = false;
-      stopSim();
-      window.setTimeout(() => {
+      sim.current.timeout = window.setTimeout(() => {
+        if (simRun !== sim.current.run || run !== drawRun.current) return;
         sim.current.t = window.setInterval(() => {
-          if (sim.current.paused) return;
+          if (sim.current.paused || simRun !== sim.current.run || run !== drawRun.current) return;
           done = Math.min(total, done + Math.max(1, Math.ceil(total / 160)));
-          setProgress({ state: done >= total ? "done" : "running", done, total });
-          if (done >= total) stopSim();
+          const finished = done >= total;
+          setProgress({ state: finished ? "done" : "running", done, total });
+          if (finished) {
+            window.clearInterval(sim.current.t);
+            sim.current.t = undefined;
+          }
         }, 40);
-      }, 600);
+      }, Math.max(0, s.countdown) * 1000);
       return;
     }
 
     try {
       const r = await api.startAutoDraw(payload);
+      if (run !== drawRun.current) return;
       if (mode === "tour") setProgress({ state: "idle", done: 0, total: 0 });
       else setProgress((p) => ({ ...p, state: r.stopped ? "stopped" : "done", done: r.stopped ? p.done : p.total }));
     } catch (e) {
+      if (run !== drawRun.current) return;
       setProgress({ state: "error", done: 0, total: 0, message: e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : String(e) });
     }
   };
@@ -279,19 +379,23 @@ export default function Panel() {
     const st = progressRef.current.state;
     if (st !== "running" && st !== "paused" && st !== "countdown") return;
     const pause = st !== "paused";
+    if (st === "countdown") pauseCountdown.current = true;
+    if (st === "running") pauseCountdown.current = false;
+    const resumeCountdown = !pause && pauseCountdown.current;
     if (api) api.pauseAutoDraw(pause);
     else sim.current.paused = pause;
-    setProgress((p) => ({ ...p, state: pause ? "paused" : "running" }));
+    setProgress((p) => ({ ...p, state: pause ? "paused" : resumeCountdown ? "countdown" : "running" }));
+    if (!pause) pauseCountdown.current = false;
   };
 
   const stopDraw = () => {
     const st = progressRef.current.state;
     if (st === "idle" || st === "done" || st === "stopped" || st === "error") return;
+    // Отменяем также запуск, который ещё ожидает синхронизацию или строит штрихи.
+    drawRun.current++;
+    stopSim();
     if (api) api.stopAutoDraw();
-    else {
-      stopSim();
-      setProgress((p) => ({ ...p, state: "stopped" }));
-    }
+    setProgress((p) => ({ ...p, state: "stopped" }));
   };
 
   /* ---------- горячие клавиши ---------- */

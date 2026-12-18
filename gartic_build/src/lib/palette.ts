@@ -39,8 +39,9 @@ export function luminance(hex: string): number {
 
 /** Приводит список цветов к нужной длине, недостающие берёт из стандартной палитры. */
 export function normalizeColors(colors: string[], count: number): string[] {
+  const size = Number.isFinite(count) ? Math.max(1, Math.floor(count)) : DEFAULT_COLORS.length;
   const out: string[] = [];
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < size; i++) {
     const c = colors[i];
     out.push(c && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : DEFAULT_COLORS[i % DEFAULT_COLORS.length]);
   }
@@ -49,15 +50,20 @@ export function normalizeColors(colors: string[], count: number): string[] {
 
 /** Быстрый подбор ближайшего цвета палитры (redmean-метрика + кэш по 5 бит на канал). */
 export function makeQuantizer(colors: string[]) {
-  const rgbs = colors.map(hexToRgb);
+  // Пустая палитра не должна приводить к undefined при preview/render.
+  const palette = normalizeColors(colors, colors.length || DEFAULT_COLORS.length);
+  const rgbs = palette.map(hexToRgb);
   const cache = new Int16Array(32768).fill(-1);
   return (r: number, g: number, b: number): number => {
-    const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
-    const cached = cache[key];
-    if (cached >= 0) return cached;
+    // Кэшируем именно те значения, которые участвуют в расчёте. Раньше ключ
+    // строился по исходному цвету, а расчёт — по округлённому, из-за чего
+    // соседние оттенки могли получать ошибочный результат.
     const rr = (r & 248) | 4;
     const gg = (g & 248) | 4;
     const bb = (b & 248) | 4;
+    const key = ((rr >> 3) << 10) | ((gg >> 3) << 5) | (bb >> 3);
+    const cached = cache[key];
+    if (cached >= 0) return cached;
     let best = 0;
     let bestD = Infinity;
     for (let i = 0; i < rgbs.length; i++) {

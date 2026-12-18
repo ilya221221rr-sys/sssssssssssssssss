@@ -71,7 +71,38 @@ export function findCanvas(data: Uint8ClampedArray, W: number, H: number): Box |
     if (gy0 > 0 && frac(gx0, gy0 - 1, gx0 + gwid - 1, gy0 - 1) > 0.5) (gy0--, ghei++, (changed = true));
     if (gy0 + ghei < gh && frac(gx0, gy0 + ghei, gx0 + gwid - 1, gy0 + ghei) > 0.5) (ghei++, (changed = true));
   }
-  const box = { x: gx0 * f, y: gy0 * f, w: gwid * f, h: ghei * f };
+  // Сетка 4×4 даёт быстрый поиск, но оставляет края на несколько пикселей
+  // уже реального холста. Уточняем только небольшую окрестность найденного
+  // прямоугольника, чтобы не захватить соседнее белое окно.
+  let left = gx0 * f;
+  let top = gy0 * f;
+  let right = left + gwid * f;
+  let bottom = top + ghei * f;
+  const columnWhite = (x: number, y0: number, y1: number) => {
+    let n = 0;
+    let total = 0;
+    for (let y = Math.max(0, y0); y <= Math.min(H - 1, y1); y++) {
+      total++;
+      if (white(x, y)) n++;
+    }
+    return total ? n / total : 0;
+  };
+  const rowWhite = (y: number, x0: number, x1: number) => {
+    let n = 0;
+    let total = 0;
+    for (let x = Math.max(0, x0); x <= Math.min(W - 1, x1); x++) {
+      total++;
+      if (white(x, y)) n++;
+    }
+    return total ? n / total : 0;
+  };
+  for (let i = 0; i < f * 2; i++) {
+    if (left > 0 && columnWhite(left - 1, top, bottom - 1) > 0.5) left--;
+    if (right < W && columnWhite(right, top, bottom - 1) > 0.5) right++;
+    if (top > 0 && rowWhite(top - 1, left, right - 1) > 0.5) top--;
+    if (bottom < H && rowWhite(bottom, left, right - 1) > 0.5) bottom++;
+  }
+  const box = { x: left, y: top, w: right - left, h: bottom - top };
   if (box.w * box.h < W * H * 0.04) return null;
   const aspect = box.w / box.h;
   if (aspect < 0.8 || aspect > 2.6) return null;
@@ -146,25 +177,40 @@ function cluster(values: number[], gap: number): number[] {
   return groups.map((g) => g.reduce((a, b) => a + b, 0) / g.length);
 }
 
-export function findPalette(swatches: Swatch[]) {
+export function findPalette(swatches: Swatch[], data?: Uint8ClampedArray, W = 0, H = 0) {
   let bestGroup: Swatch[] = [];
   for (const a of swatches) {
-    const g = swatches.filter((b) => Math.abs(b.size - a.size) <= 4);
+    // Допуск пропорциональный размеру: при разном DPI ячейки могут
+    // отличаться на несколько пикселей, но не быть разными элементами UI.
+    const tolerance = Math.max(4, a.size * 0.12);
+    const g = swatches.filter((b) => Math.abs(b.size - a.size) <= tolerance);
     if (g.length > bestGroup.length) bestGroup = g;
   }
   if (bestGroup.length < 6) return null;
   const size = bestGroup.reduce((s, v) => s + v.size, 0) / bestGroup.length;
   const xs = cluster(bestGroup.map((s) => s.cx), size * 0.5);
   const ys = cluster(bestGroup.map((s) => s.cy), size * 0.5);
-  if (xs.length > 8 || ys.length > 14 || xs.length * ys.length < 6) return null;
+  if (xs.length < 2 || ys.length < 2 || xs.length > 8 || ys.length > 14 || xs.length * ys.length < 6) return null;
   const dx = xs.length > 1 ? (xs[xs.length - 1] - xs[0]) / (xs.length - 1) : size + 4;
   const dy = ys.length > 1 ? (ys[ys.length - 1] - ys[0]) / (ys.length - 1) : size + 4;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || Math.abs(dx) < 2 || Math.abs(dy) < 2) return null;
+
+  const sample = (x: number, y: number): string => {
+    if (!data || W < 1 || H < 1) return "";
+    const px = Math.max(0, Math.min(W - 1, Math.round(x)));
+    const py = Math.max(0, Math.min(H - 1, Math.round(y)));
+    const i = (py * W + px) * 4;
+    return rgbToHex(data[i], data[i + 1], data[i + 2]);
+  };
   const colors: string[] = [];
   let filled = 0;
   for (const y of ys) {
     for (const x of xs) {
       const m = bestGroup.find((s) => Math.abs(s.cx - x) < size * 0.5 && Math.abs(s.cy - y) < size * 0.5);
-      colors.push(m ? m.color : "");
+      // Белая плашка часто сливается с фоном и не образует отдельный
+      // компонент. В этом случае читаем цвет из центра найденной сетки,
+      // не подставляя случайный цвет из DEFAULT_COLORS.
+      colors.push(m ? m.color : sample(x, y));
       if (m) filled++;
     }
   }
@@ -197,15 +243,19 @@ export async function detectLayout(dataUrl: string): Promise<Detection> {
   }
 
   const sw = findSwatches(data, W, H, box);
-  const pal = findPalette(sw);
-  if (pal) {
+  const pal = findPalette(sw, data, W, H);
+  const paletteCount = pal ? pal.palette.cols * pal.palette.rows : 0;
+  const enoughSwatches = !!pal && pal.filled >= Math.max(6, Math.ceil(paletteCount * 0.5));
+  const completeColors = !!pal && pal.colors.every((c) => /^#[0-9a-f]{6}$/i.test(c));
+  if (pal && enoughSwatches && completeColors) {
     out.palette = pal.palette;
     out.colors = pal.colors;
     notes.push(
-      `Палитра найдена: ${pal.palette.cols}×${pal.palette.rows} (${pal.filled} цветов), шаг ${pal.palette.dx.toFixed(0)}×${pal.palette.dy.toFixed(0)} px`,
+      `Палитра найдена: ${pal.palette.cols}×${pal.palette.rows} (${pal.filled} из ${paletteCount} плашек), шаг ${pal.palette.dx.toFixed(0)}×${pal.palette.dy.toFixed(0)} px`,
     );
+    if (pal.filled < paletteCount) notes.push("Некоторые цвета прочитаны из центра ячейки, потому что плашка сливалась с фоном.");
   } else {
-    notes.push("Палитра не найдена — задайте её мышью во вкладке «Кнопки».");
+    notes.push("Палитра не найдена надёжно — задайте её мышью во вкладке «Кнопки».");
   }
   return out;
 }
@@ -288,9 +338,11 @@ export function applyPoint(cal: Calibration, key: PointKey, p: { x: number; y: n
       n.brush.enabled = true;
       break;
     case "brushLast": {
-      const first = n.brush.xs[0];
+      const first = n.brush.xs[0] ?? x;
       const cnt = n.brush.xs.length;
-      n.brush.xs = n.brush.xs.map((_, i) => Math.round(first + ((x - first) * i) / (cnt - 1)));
+      n.brush.xs = cnt > 1
+        ? n.brush.xs.map((_, i) => Math.round(first + ((x - first) * i) / (cnt - 1)))
+        : [x];
       n.brush.enabled = true;
       break;
     }

@@ -25,22 +25,21 @@ if errorlevel 1 (
 )
 
 echo.
-echo [1/3] Installing project dependencies...
-call npm install
+echo [1/2] Installing exact project dependencies...
+if exist "package-lock.json" (
+  call npm ci --no-audit --no-fund
+) else (
+  call npm install --no-audit --no-fund
+)
 if errorlevel 1 goto failed
 
 echo.
-echo [2/3] Building the application...
-call npm run build
+echo [2/2] Checking, testing and creating Windows EXE files...
+call npm run dist:win
 if errorlevel 1 goto failed
 
 echo.
-echo [3/3] Creating the Windows installer...
-call npx electron-builder --win nsis
-if errorlevel 1 goto failed
-
-echo.
-echo SUCCESS! Installer is in the release folder.
+echo SUCCESS! Installer and portable EXE are in the release folder.
 if exist "%~dp0release" explorer "%~dp0release"
 pause
 exit /b 0

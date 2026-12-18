@@ -2,7 +2,8 @@ import { useRef, useState } from "react";
 import type { Calibration, DisplayInfo, Rect } from "../types";
 import { electron } from "../lib/bridge";
 import { applyPoint, type PointKey } from "../lib/detect";
-import { DEFAULT_CAL, normalizeColors } from "../lib/palette";
+import { normalizeColors } from "../lib/palette";
+import { freshCalibration } from "../lib/settings";
 import { Btn, Card, NumField, Toggle } from "./ui";
 
 const STEPS: { key: PointKey; label: string; hint: string }[] = [
@@ -47,16 +48,20 @@ export default function LayoutTab(p: Props) {
     p.setCal({ ...cal, palette, colors, locked: { ...cal.locked, palette: true }, source: "manual", syncedAt: Date.now() });
   };
 
-  const captureOne = async (key: PointKey, seconds = 3) => {
+  const captureOne = async (key: PointKey, seconds = 3, resetAbort = true) => {
     if (!api) return false;
+    if (resetAbort) abort.current = false;
+    if (abort.current) return false;
     setCapturing(key);
     let left = seconds;
     setCount(left);
     const timer = setInterval(() => setCount(--left), 1000);
     try {
       const pt = await api.captureCursor(seconds * 1000);
-      p.setCal(applyPoint(calRef.current, key, pt));
-      calRef.current = applyPoint(calRef.current, key, pt);
+      if (abort.current) return false;
+      const next = applyPoint(calRef.current, key, pt);
+      calRef.current = next;
+      p.setCal(next);
       return true;
     } finally {
       clearInterval(timer);
@@ -68,7 +73,7 @@ export default function LayoutTab(p: Props) {
     abort.current = false;
     for (const s of STEPS) {
       if (abort.current) break;
-      const ok = await captureOne(s.key, 4);
+      const ok = await captureOne(s.key, 4, false);
       if (!ok) break;
     }
   };
@@ -183,7 +188,7 @@ export default function LayoutTab(p: Props) {
           </Btn>
           <Btn
             small
-            onClick={() => p.setCal({ ...DEFAULT_CAL })}
+            onClick={() => p.setCal(freshCalibration())}
             title="Сбросить на значения по умолчанию"
           >
             ↺ Сброс

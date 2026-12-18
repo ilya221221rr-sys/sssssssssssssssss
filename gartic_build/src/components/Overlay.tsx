@@ -80,7 +80,7 @@ export default function Overlay() {
         />
       )}
 
-      {st.markers?.rects.map((m, i) => (
+      {st.visible && st.markers?.rects.map((m, i) => (
         <div
           key={i}
           style={{
@@ -100,7 +100,7 @@ export default function Overlay() {
           )}
         </div>
       ))}
-      {st.markers?.points.map((p, i) => (
+      {st.visible && st.markers?.points.map((p, i) => (
         <div key={i} style={{ position: "absolute", left: p.x - 11, top: p.y - 11, pointerEvents: "none" }}>
           <div
             className="flex h-[22px] w-[22px] items-center justify-center rounded-full border-2 text-[10px] font-bold"
