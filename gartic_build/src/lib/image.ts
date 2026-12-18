@@ -612,8 +612,8 @@ export function contourColorIndex(palette: string[]): number {
 /**
  * Контур строится по исходному RGB через границы цветовых областей, а не по
  * coarse-сетке заливки. Поэтому волосы, глаза, складки и мелкие цветовые
- * границы остаются в линии. Растр соответствует физическому холсту, а пути
- * упрощаются только на доли пикселя, без лишнего утолщения и светотени.
+ * границы остаются в линии. Растр делается до двойного разрешения холста,
+ * а пути упрощаются только на доли пикселя, без лишнего утолщения и светотени.
  */
 export function buildContourStrokes(img: HTMLImageElement, cal: Calibration, opt: BuildOptions): BuildResult {
   const cw = Number.isFinite(cal.canvas.width) ? Math.max(1, cal.canvas.width) : 1;
@@ -627,12 +627,12 @@ export function buildContourStrokes(img: HTMLImageElement, cal: Calibration, opt
   const sourceH = Math.max(1, img.naturalHeight || img.height);
   const fit = opt.fit ?? "contain";
 
-  // Не даём большому 4K-холсту забить браузер. Для контура достаточно
-  // одного растрового пикселя холста: двойное увеличение только утолщало
-  // волосы и мелкие детали при той же кисти.
+  // Не даём большому 4K-холсту забить браузер. Двойное разрешение сохраняет
+  // ступеньки и мелкие детали; непрерывный path не даёт round-cap на каждом
+  // коротком отрезке утолщать линию.
   const maxSide = 1600;
   const maxPixels = 2_000_000;
-  const scale = Math.max(0.2, Math.min(1, maxSide / Math.max(cw, ch), Math.sqrt(maxPixels / (cw * ch))));
+  const scale = Math.max(0.2, Math.min(2, maxSide / Math.max(cw, ch), Math.sqrt(maxPixels / (cw * ch))));
   const renderW = Math.max(3, Math.round(cw * scale));
   const renderH = Math.max(3, Math.round(ch * scale));
   const { ctx } = makeCanvas(renderW, renderH);
@@ -647,7 +647,7 @@ export function buildContourStrokes(img: HTMLImageElement, cal: Calibration, opt
     brushIndex,
     canvasWidth: cw,
     canvasHeight: ch,
-    // Допуск меньше пикселя холста: углы сохраняются, ступеньки сглаживаются.
+    // Допуск около пикселя холста: углы сохраняются, ступеньки сглаживаются.
     simplifyTolerance: Math.max(0.8, scale * 1.1),
     maxStrokes: 20_000,
   });
