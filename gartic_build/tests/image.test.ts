@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignRect, getGridLayout, gridToStrokes } from "../src/lib/image";
+import { alignRect, findSkippableWhite, getGridLayout, gridToStrokes } from "../src/lib/image";
 
 describe("stroke geometry", () => {
   it("keeps the last grid cell inside the canvas", () => {
@@ -42,6 +42,21 @@ describe("stroke geometry", () => {
       (_color, _row, col) => col < 2,
     );
     expect(result.strokes).toEqual([[2.5 / 3, 0.5, 2.5 / 3, 0.5, 0]]);
+  });
+
+  it("skips only white background connected to the canvas edge", () => {
+    expect(findSkippableWhite(new Int16Array(12), 3, 4, new Set([0])).every((v) => v === 1)).toBe(true);
+    // Use a 5×5 grid so the centre white detail is fully enclosed.
+    const enclosed = new Int16Array([
+      0, 0, 0, 0, 0,
+      0, 1, 1, 1, 0,
+      0, 1, 0, 1, 0,
+      0, 1, 1, 1, 0,
+      0, 0, 0, 0, 0,
+    ]);
+    const skippable = findSkippableWhite(enclosed, 5, 5, new Set([0]));
+    expect(skippable[12]).toBe(0);
+    expect(skippable[0]).toBe(1);
   });
 });
 

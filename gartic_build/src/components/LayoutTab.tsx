@@ -35,6 +35,7 @@ export default function LayoutTab(p: Props) {
   const api = electron();
   const { cal, info } = p;
   const [capturing, setCapturing] = useState<PointKey | null>(null);
+  const [captureError, setCaptureError] = useState("");
   const [count, setCount] = useState(0);
   const calRef = useRef(cal);
   calRef.current = cal;
@@ -52,6 +53,7 @@ export default function LayoutTab(p: Props) {
     if (!api) return false;
     if (resetAbort) abort.current = false;
     if (abort.current) return false;
+    setCaptureError("");
     setCapturing(key);
     let left = seconds;
     setCount(left);
@@ -63,6 +65,9 @@ export default function LayoutTab(p: Props) {
       calRef.current = next;
       p.setCal(next);
       return true;
+    } catch (e) {
+      setCaptureError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       clearInterval(timer);
       setCapturing(null);
@@ -168,6 +173,7 @@ export default function LayoutTab(p: Props) {
         <p className="mb-2 text-xs text-slate-400">
           Нажмите «Указать», в течение 3 секунд наведите курсор на нужное место в Gartic Phone — точка запомнится.
         </p>
+        {captureError && <p className="mb-2 rounded-lg bg-rose-500/10 p-2 text-xs text-rose-300">{captureError}</p>}
         <div className="space-y-1.5">
           {STEPS.map((s, i) => (
             <div key={s.key} className="flex items-center gap-2 rounded-lg bg-black/25 px-2 py-1.5">

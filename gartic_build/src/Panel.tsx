@@ -206,7 +206,7 @@ export default function Panel() {
         if (p.state === "paused" && progressRef.current.state === "countdown") pauseCountdown.current = true;
         if (p.state === "running") pauseCountdown.current = false;
         setProgress((prev) => {
-          // Игнорируем запоздавшие события «running» после паузы, стопa
+          // Игнорируем запоздавшие события «running» после паузы, остановки
           // или завершения. Иначе они могли отменять пользовательское действие.
           if (p.state === "running" && (prev.state === "paused" || prev.state === "stopped" || prev.state === "done")) return prev;
           return p;

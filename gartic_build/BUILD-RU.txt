@@ -34,4 +34,5 @@ GARTIC ASSISTANT — сборка EXE для Windows
 
 Windows CI
 Файл .github/workflows/build-windows.yml собирает те же EXE на Windows-раннере.
-Готовый архив артефакта называется gartic-assistant-windows.
+Готовые архивы артефактов называются gartic-assistant-installer и
+gartic-assistant-portable.

@@ -211,7 +211,7 @@ export function gridToStrokes(
 }
 
 /** Находит белые области, соединённые с краем холста. Их можно не рисовать. */
-function findSkippableWhite(grid: Int16Array, cols: number, rows: number, white: Set<number>): Uint8Array {
+export function findSkippableWhite(grid: Int16Array, cols: number, rows: number, white: Set<number>): Uint8Array {
   const result = new Uint8Array(cols * rows);
   if (!white.size) return result;
   const queue = new Int32Array(cols * rows);
