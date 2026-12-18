@@ -1,0 +1,39 @@
+name: Build Windows EXE
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: gartic_build/package-lock.json
+      - name: Install exact dependencies
+        working-directory: gartic_build
+        run: npm ci --no-audit --no-fund
+      - name: Test and build installer + portable EXE
+        working-directory: gartic_build
+        run: npm run dist:win
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: gartic-assistant-installer
+          path: gartic_build/release/*Setup*.exe
+          if-no-files-found: error
+      - name: Upload portable EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: gartic-assistant-portable
+          path: gartic_build/release/*Portable*.exe
+          if-no-files-found: error

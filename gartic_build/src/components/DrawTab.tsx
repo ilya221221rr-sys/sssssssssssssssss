@@ -4,9 +4,9 @@ import { estimateSeconds, formatDuration, paintPreview, type BuildResult } from 
 import { Btn, Card, Kbd, Seg, Slider, Toggle } from "./ui";
 
 export const SPEEDS: Record<Speed, { stepPx: number; stepSleep: number; delay: number; label: string }> = {
-  safe: { stepPx: 5, stepSleep: 2, delay: 30, label: "Надёжно" },
-  normal: { stepPx: 8, stepSleep: 1, delay: 14, label: "Обычно" },
-  fast: { stepPx: 14, stepSleep: 0, delay: 6, label: "Быстро" },
+  safe: { stepPx: 4, stepSleep: 3, delay: 35, label: "Надёжно" },
+  normal: { stepPx: 7, stepSleep: 2, delay: 18, label: "Обычно" },
+  fast: { stepPx: 12, stepSleep: 1, delay: 8, label: "Быстро" },
 };
 
 interface Props {
@@ -33,10 +33,16 @@ export default function DrawTab(p: Props) {
 
   useEffect(() => {
     const c = canvasRef.current;
-    if (!c || !built) return;
-    const showAll = !active && progress.state !== "done" && progress.state !== "stopped";
-    paintPreview(c, built.strokes, cal.colors, cal, s.step, showAll ? built.strokes.length : progress.done);
-  }, [built, cal, s.step, progress.done, progress.state, active]);
+    if (!c) return;
+    if (!built) {
+      const ctx = c.getContext("2d");
+      ctx?.clearRect(0, 0, c.width, c.height);
+      return;
+    }
+    // Во время отсчёта показываем полный результат, а не пустой холст.
+    const showAll = !active || progress.state === "countdown" || progress.state === "error";
+    paintPreview(c, built.strokes, cal.colors, cal, s.step, showAll ? built.strokes.length : progress.done, s.brushIndex);
+  }, [built, cal, s.step, s.brushIndex, progress.done, progress.state, active]);
 
   const pct = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
   const stateText: Record<AutoProgress["state"], string> = {
@@ -89,15 +95,17 @@ export default function DrawTab(p: Props) {
             onChange={(v) => update({ step: v })}
             format={(v) => `${v} px`}
           />
-          <p className="-mt-1 text-[11px] text-slate-500">Меньше — детальнее, но дольше. Выберите кисть примерно такой же толщины.</p>
+          <p className="-mt-1 text-[11px] text-slate-500">Сетка автоматически чуть мельче кисти, чтобы ряды перекрывались. Для логотипов с большим фоном режим деталей включается сам; меньше — детальнее, но дольше.</p>
           <div>
-            <div className="mb-1 text-xs text-slate-400">Кисть (номер кнопки)</div>
+            <div className="mb-1 text-xs text-slate-400">Кисть для длинных штрихов</div>
             <Seg
               value={String(s.brushIndex)}
               onChange={(v) => update({ brushIndex: parseInt(v) })}
               options={[0, 1, 2, 3, 4].map((i) => ({ value: String(i), label: String(i + 1) }))}
             />
-            {!cal.brush.enabled && <p className="mt-1 text-[11px] text-amber-400">Кнопки кистей не заданы (вкладка «Кнопки») — кисть переключаться не будет.</p>}
+            {cal.brush.enabled && cal.brush.xs.length > 1
+              ? <p className="mt-1 text-[11px] text-slate-500">Мелкие детали автоматически рисуются самой тонкой доступной кистью, без «тычков» толстой кистью.</p>
+              : <p className="mt-1 text-[11px] text-amber-400">Для тонких деталей включите «переключать» и укажите кнопки кистей во вкладке «Кнопки».</p>}
           </div>
           <div>
             <div className="mb-1 text-xs text-slate-400">Скорость</div>
@@ -108,7 +116,7 @@ export default function DrawTab(p: Props) {
             />
           </div>
           <Slider label="Задержка перед стартом" value={s.countdown} min={1} max={10} onChange={(v) => update({ countdown: v })} format={(v) => `${v} с`} />
-          <Toggle checked={s.skipWhite} onChange={(v) => update({ skipWhite: v })} label="Не рисовать белый" hint="Холст уже белый — так быстрее" />
+          <Toggle checked={s.skipWhite} onChange={(v) => update({ skipWhite: v })} label="Не рисовать белый фон" hint="Белые детали внутри рисунка сохраняются" />
         </div>
       </Card>
 

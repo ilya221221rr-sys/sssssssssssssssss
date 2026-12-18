@@ -10,6 +10,7 @@ let overlay = null;
 let overlayState = {}; // последнее состояние оверлея (сливается, а не заменяется)
 let editing = false;
 let auto = null; // { child, dir, pauseFile, stopFile }
+let pauseRequested = false;
 
 const preload = path.join(__dirname, "preload.cjs");
 
@@ -125,7 +126,11 @@ app.whenReady().then(() => {
   createPanel();
   registerHotkeys();
 });
-app.on("will-quit", () => globalShortcut.unregisterAll());
+app.on("will-quit", () => {
+  stopAuto(true);
+  releaseMouse();
+  globalShortcut.unregisterAll();
+});
 app.on("window-all-closed", () => app.quit());
 
 /* ---------------- оверлей ---------------- */
@@ -208,46 +213,49 @@ function releaseMouse() {
   const cmd =
     "Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern void mouse_event(uint f,int x,int y,uint d,UIntPtr e);' -Name M -Namespace G; [G.M]::mouse_event(4,0,0,0,[UIntPtr]::Zero)";
   try {
-    spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", cmd], { windowsHide: true, stdio: "ignore" });
+    const child = spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", cmd], { windowsHide: true, stdio: "ignore" });
+    // spawn может сообщить об отсутствии powershell асинхронно через error;
+    // обработчик нужен, иначе это становится необработанным событием Node.
+    child.on("error", () => undefined);
   } catch (e) {
     /* ignore */
   }
 }
 
-function cleanupAuto() {
-  if (!auto) return;
+function cleanupAuto(cur = auto) {
+  if (!cur) return;
   try {
-    fs.rmSync(auto.dir, { recursive: true, force: true });
+    fs.rmSync(cur.dir, { recursive: true, force: true });
   } catch (e) {
     /* ignore */
   }
-  auto = null;
+  if (auto === cur) auto = null;
 }
 
 function stopAuto(force) {
+  pauseRequested = false;
   if (!auto) return;
   const cur = auto;
+  cur.stopRequested = true;
   try {
     fs.writeFileSync(cur.stopFile, "stop");
     fs.rmSync(cur.pauseFile, { force: true });
   } catch (e) {
     /* ignore */
   }
-  // скрипт сам отпустит кнопку мыши и завершится; если завис — убиваем
-  const t = setTimeout(
-    () => {
-      if (auto === cur) {
-        try {
-          cur.child.kill();
-        } catch (e) {
-          /* ignore */
-        }
-        releaseMouse();
-      }
-    },
-    force ? 0 : 2500,
-  );
+  // Скрипт сам отпустит кнопку мыши и завершится; если завис — убиваем.
+  const kill = () => {
+    if (auto !== cur) return;
+    try {
+      cur.child.kill();
+    } catch (e) {
+      /* ignore */
+    }
+    releaseMouse();
+  };
+  const t = setTimeout(kill, force ? 0 : 2500);
   cur.child.once("close", () => clearTimeout(t));
+  if (force) kill();
 }
 
 ipcMain.handle("autodraw:start", async (_event, payload) => {
@@ -255,27 +263,66 @@ ipcMain.handle("autodraw:start", async (_event, payload) => {
   if (auto) throw new Error("Автоматическое рисование уже запущено.");
   const strokes = payload && payload.strokes;
   const mode = (payload && payload.mode) || "draw";
-  if (!payload || !payload.coords || (mode === "draw" && (!Array.isArray(strokes) || !strokes.length))) {
+  const c = payload && payload.coords;
+  if (!payload || !c || (mode === "draw" && (!Array.isArray(strokes) || !strokes.length))) {
     throw new Error("Нет данных для рисования.");
+  }
+  const numeric = ["left", "top", "width", "height", "paletteLeft", "paletteTop", "paletteDx", "paletteDy", "brushX", "brushY"];
+  if (numeric.some((key) => !Number.isFinite(c[key])) || !Number.isInteger(c.paletteCols) || !Number.isInteger(c.paletteRows) || c.paletteCols < 1 || c.paletteRows < 1 ||
+    (c.brushIndex !== undefined && !Number.isInteger(c.brushIndex))) {
+    throw new Error("Некорректные координаты калибровки.");
+  }
+  const colorCount = c.paletteCols * c.paletteRows;
+  const brushCount = Array.isArray(c.brushXs) ? c.brushXs.length : 0;
+  if (mode === "draw" && strokes.some((s) =>
+    !Array.isArray(s) || s.length < 5 || s.slice(0, 4).some((v) => !Number.isFinite(v)) ||
+    !Number.isInteger(s[4]) || s[4] < 0 || s[4] >= colorCount ||
+    (s.length > 5 && (!Number.isInteger(s[5]) || s[5] < 0 || (c.brushEnabled && s[5] >= brushCount)))
+  )) {
+    throw new Error("В данных есть некорректный штрих, номер цвета или кисти.");
   }
 
   // Скрипт и данные передаются файлами: у командной строки Windows лимит ~32 КБ,
   // большие рисунки (тысячи штрихов) через -EncodedCommand не помещались.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gartic-autodraw-"));
-  const scriptFile = path.join(dir, "autodraw.ps1");
-  const payloadFile = path.join(dir, "payload.json");
-  const pauseFile = path.join(dir, "pause.flag");
-  const stopFile = path.join(dir, "stop.flag");
-  fs.writeFileSync(scriptFile, "\uFEFF" + AUTODRAW_PS, "utf8"); // BOM — чтобы PowerShell 5 читал UTF-8
-  fs.writeFileSync(payloadFile, JSON.stringify(payload), "utf8");
+  let dir;
+  let pauseFile;
+  let stopFile;
+  let scriptPath;
+  let dataPath;
+  try {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "gartic-autodraw-"));
+    scriptPath = path.join(dir, "autodraw.ps1");
+    dataPath = path.join(dir, "payload.json");
+    pauseFile = path.join(dir, "pause.flag");
+    stopFile = path.join(dir, "stop.flag");
+    fs.writeFileSync(scriptPath, "\uFEFF" + AUTODRAW_PS, "utf8"); // BOM — для PowerShell 5
+    fs.writeFileSync(dataPath, JSON.stringify(payload), "utf8");
+  } catch (err) {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
 
+  const initialPause = pauseRequested;
+  pauseRequested = false;
   return await new Promise((resolve, reject) => {
-    const child = spawn(
-      "powershell.exe",
-      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptFile, "-PayloadFile", payloadFile, "-PauseFile", pauseFile, "-StopFile", stopFile],
-      { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
-    );
-    auto = { child, dir, pauseFile, stopFile };
+    let child;
+    try {
+      child = spawn(
+        "powershell.exe",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-PayloadFile", dataPath, "-PauseFile", pauseFile, "-StopFile", stopFile],
+        { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+      );
+    } catch (err) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      releaseMouse();
+      reject(err);
+      return;
+    }
+    const cur = { child, dir, pauseFile, stopFile, stopRequested: false };
+    auto = cur;
+    if (initialPause) {
+      try { fs.writeFileSync(pauseFile, "pause"); } catch (e) { /* ignore */ }
+    }
     const total = Array.isArray(strokes) ? strokes.length : 0;
     let stderr = "";
     let buf = "";
@@ -283,36 +330,46 @@ ipcMain.handle("autodraw:start", async (_event, payload) => {
     let lastSent = 0;
     let lastDone = 0;
 
+    const progress = (state, done) => toPanel("autodraw:progress", { state, done, total });
     child.stdout.on("data", (d) => {
       buf += d.toString();
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() || "";
       for (const line of lines) {
         if (line.startsWith("S ")) {
-          toPanel("autodraw:progress", { state: "running", done: 0, total });
+          progress("running", 0);
         } else if (line.startsWith("P ")) {
           const done = parseInt(line.slice(2), 10) || 0;
           lastDone = done;
           const now = Date.now();
           if (now - lastSent > 120 || done === total) {
             lastSent = now;
-            toPanel("autodraw:progress", { state: "running", done, total });
+            progress("running", done);
           }
+        } else if (line === "PAUSED") {
+          progress("paused", lastDone);
+        } else if (line === "RESUMED") {
+          progress("running", lastDone);
         } else if (line.startsWith("STOPPED")) {
           stopped = true;
         }
       }
     });
-    child.stderr.on("data", (d) => (stderr += d.toString()));
+    child.stderr.on("data", (d) => {
+      if (stderr.length < 65536) stderr += d.toString();
+    });
     child.on("error", (err) => {
-      cleanupAuto();
+      cleanupAuto(cur);
+      releaseMouse();
       reject(err);
     });
     child.on("close", (code) => {
-      cleanupAuto();
-      if (code === 0) {
-        toPanel("autodraw:progress", { state: stopped ? "stopped" : "done", done: stopped ? lastDone : total, total });
-        resolve({ ok: true, stopped });
+      cleanupAuto(cur);
+      pauseRequested = false;
+      if (code === 0 || cur.stopRequested) {
+        const wasStopped = stopped || cur.stopRequested;
+        progress(wasStopped ? "stopped" : "done", wasStopped ? lastDone : total);
+        resolve({ ok: true, stopped: wasStopped });
       } else {
         releaseMouse();
         reject(new Error(stderr.trim() || `PowerShell завершился с кодом ${code}`));
@@ -322,6 +379,7 @@ ipcMain.handle("autodraw:start", async (_event, payload) => {
 });
 
 ipcMain.on("autodraw:pause", (_e, paused) => {
+  pauseRequested = !!paused;
   if (!auto) return;
   try {
     if (paused) fs.writeFileSync(auto.pauseFile, "pause");

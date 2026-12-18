@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { cn } from "../utils/cn";
 
 export function Card({ title, right, children, className }: { title?: string; right?: ReactNode; children: ReactNode; className?: string }) {
@@ -53,19 +53,24 @@ export function NumField({
   min?: number;
   max?: number;
 }) {
+  const format = (v: number) => (Number.isFinite(v) ? String(Math.round(v * 100) / 100) : "0");
+  const [draft, setDraft] = useState(() => format(value));
+  useEffect(() => setDraft(format(value)), [value]);
   return (
     <label className="block">
       <span className="mb-0.5 block text-[10px] uppercase tracking-wide text-slate-500">{label}</span>
       <input
         type="number"
-        value={Number.isFinite(value) ? Math.round(value * 100) / 100 : 0}
+        value={draft}
         step={step}
         min={min}
         max={max}
         onChange={(e) => {
+          setDraft(e.target.value);
           const v = parseFloat(e.target.value);
           if (Number.isFinite(v)) onChange(v);
         }}
+        onBlur={() => setDraft(format(value))}
         className="w-full rounded-md border border-white/10 bg-black/30 px-2 py-1 text-sm text-slate-100 outline-none focus:border-violet-400"
       />
     </label>

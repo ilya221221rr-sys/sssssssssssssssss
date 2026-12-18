@@ -1,6 +1,7 @@
 export type Rect = { x: number; y: number; w: number; h: number };
 
 export type ViewMode = "original" | "contour" | "palette";
+export type FitMode = "contain" | "fill" | "stretch";
 export type Speed = "safe" | "normal" | "fast";
 
 /** Все координаты калибровки — в ФИЗИЧЕСКИХ пикселях экрана Windows. */
@@ -18,6 +19,7 @@ export interface Settings {
   calibration: Calibration;
   opacity: number;
   view: ViewMode;
+  fit: FitMode;
   visible: boolean;
   alwaysOnTop: boolean;
   showMarkers: boolean;
@@ -49,8 +51,12 @@ export interface OverlayPayload {
   markers?: Markers | null;
 }
 
-/** [x1, y1, x2, y2, colorIndex] — координаты нормализованы 0..1 внутри холста */
-export type Stroke = [number, number, number, number, number];
+/**
+ * [x1, y1, x2, y2, colorIndex, brushIndex?].
+ * Координаты нормализованы 0..1 внутри холста. Шестой элемент — необязательный
+ * номер кнопки кисти (0 — самая тонкая); он нужен для мелких деталей.
+ */
+export type Stroke = [number, number, number, number, number, number?];
 
 export interface DrawPayload {
   mode: "draw" | "tour";
@@ -67,6 +73,7 @@ export interface DrawPayload {
     paletteCols: number;
     paletteRows: number;
     brushEnabled: boolean;
+    brushIndex: number;
     brushX: number;
     brushY: number;
     brushXs: number[];

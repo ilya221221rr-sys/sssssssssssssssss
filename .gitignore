@@ -1,0 +1,15 @@
+# Dependencies and local caches
+node_modules/
+**/node_modules/
+*.log
+
+# Frontend builds and local test output
+**/dist/
+**/release/
+**/test-results/
+**/coverage/
+
+# Electron / native build caches
+.electron-builder/
+**/.electron-builder/
+.DS_Store

@@ -2,7 +2,8 @@ import { useRef, useState } from "react";
 import type { Calibration, DisplayInfo, Rect } from "../types";
 import { electron } from "../lib/bridge";
 import { applyPoint, type PointKey } from "../lib/detect";
-import { DEFAULT_CAL, normalizeColors } from "../lib/palette";
+import { normalizeColors } from "../lib/palette";
+import { freshCalibration } from "../lib/settings";
 import { Btn, Card, NumField, Toggle } from "./ui";
 
 const STEPS: { key: PointKey; label: string; hint: string }[] = [
@@ -34,6 +35,7 @@ export default function LayoutTab(p: Props) {
   const api = electron();
   const { cal, info } = p;
   const [capturing, setCapturing] = useState<PointKey | null>(null);
+  const [captureError, setCaptureError] = useState("");
   const [count, setCount] = useState(0);
   const calRef = useRef(cal);
   calRef.current = cal;
@@ -47,17 +49,25 @@ export default function LayoutTab(p: Props) {
     p.setCal({ ...cal, palette, colors, locked: { ...cal.locked, palette: true }, source: "manual", syncedAt: Date.now() });
   };
 
-  const captureOne = async (key: PointKey, seconds = 3) => {
+  const captureOne = async (key: PointKey, seconds = 3, resetAbort = true) => {
     if (!api) return false;
+    if (resetAbort) abort.current = false;
+    if (abort.current) return false;
+    setCaptureError("");
     setCapturing(key);
     let left = seconds;
     setCount(left);
     const timer = setInterval(() => setCount(--left), 1000);
     try {
       const pt = await api.captureCursor(seconds * 1000);
-      p.setCal(applyPoint(calRef.current, key, pt));
-      calRef.current = applyPoint(calRef.current, key, pt);
+      if (abort.current) return false;
+      const next = applyPoint(calRef.current, key, pt);
+      calRef.current = next;
+      p.setCal(next);
       return true;
+    } catch (e) {
+      setCaptureError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       clearInterval(timer);
       setCapturing(null);
@@ -68,7 +78,7 @@ export default function LayoutTab(p: Props) {
     abort.current = false;
     for (const s of STEPS) {
       if (abort.current) break;
-      const ok = await captureOne(s.key, 4);
+      const ok = await captureOne(s.key, 4, false);
       if (!ok) break;
     }
   };
@@ -163,6 +173,7 @@ export default function LayoutTab(p: Props) {
         <p className="mb-2 text-xs text-slate-400">
           Нажмите «Указать», в течение 3 секунд наведите курсор на нужное место в Gartic Phone — точка запомнится.
         </p>
+        {captureError && <p className="mb-2 rounded-lg bg-rose-500/10 p-2 text-xs text-rose-300">{captureError}</p>}
         <div className="space-y-1.5">
           {STEPS.map((s, i) => (
             <div key={s.key} className="flex items-center gap-2 rounded-lg bg-black/25 px-2 py-1.5">
@@ -183,7 +194,7 @@ export default function LayoutTab(p: Props) {
           </Btn>
           <Btn
             small
-            onClick={() => p.setCal({ ...DEFAULT_CAL })}
+            onClick={() => p.setCal(freshCalibration())}
             title="Сбросить на значения по умолчанию"
           >
             ↺ Сброс

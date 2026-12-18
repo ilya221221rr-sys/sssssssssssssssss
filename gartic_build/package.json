@@ -1,13 +1,18 @@
 {
   "name": "react-vite-tailwind",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "Графический помощник для авторисования в Gartic Phone",
+  "author": "Gartic Assistant",
+  "license": "UNLICENSED",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "dist:win": "npm run build && electron-builder --win nsis"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dist:win": "npm run typecheck && npm test && npm run build && electron-builder --win nsis portable"
   },
   "dependencies": {
     "clsx": "2.1.1",
@@ -21,12 +26,13 @@
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "5.1.1",
+    "electron": "39.8.10",
+    "electron-builder": "26.18.0",
     "tailwindcss": "4.1.17",
     "typescript": "5.9.3",
     "vite": "7.3.7",
     "vite-plugin-singlefile": "2.3.0",
-    "electron": "^39.2.7",
-    "electron-builder": "^26.0.12"
+    "vitest": "5.1.2"
   },
   "main": "electron/main.cjs",
   "build": {
@@ -42,15 +48,19 @@
     ],
     "win": {
       "target": [
-        "nsis"
-      ],
-      "artifactName": "Gartic-Assistant-Setup-${version}.${ext}"
+        "nsis",
+        "portable"
+      ]
     },
     "nsis": {
+      "artifactName": "Gartic-Assistant-Setup-${version}-${arch}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
+    },
+    "portable": {
+      "artifactName": "Gartic-Assistant-Portable-${version}-${arch}.${ext}"
     }
   }
 }
